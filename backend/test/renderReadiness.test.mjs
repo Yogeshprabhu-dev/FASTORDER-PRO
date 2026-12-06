@@ -7,6 +7,14 @@ test('validateProductionEnv fails clearly when required production variables are
   assert.throws(
     () => validateProductionEnv({ NODE_ENV: 'production' }),
     (err) => {
+      assert.match(err.message, /GOOGLE_APPLICATION_CREDENTIALS or FIREBASE_SERVICE_ACCOUNT_JSON/);
+      return true;
+    }
+  );
+
+  assert.throws(
+    () => validateProductionEnv({ NODE_ENV: 'production', RAZORPAY_ENABLED: 'true' }),
+    (err) => {
       assert.match(err.message, /RAZORPAY_KEY_ID/);
       assert.match(err.message, /RAZORPAY_KEY_SECRET/);
       assert.match(err.message, /RAZORPAY_WEBHOOK_SECRET/);
@@ -14,6 +22,16 @@ test('validateProductionEnv fails clearly when required production variables are
       return true;
     }
   );
+});
+
+test('validateProductionEnv succeeds when RAZORPAY_ENABLED is false and Firebase credentials are set', () => {
+  const res = validateProductionEnv({
+    NODE_ENV: 'production',
+    RAZORPAY_ENABLED: 'false',
+    GOOGLE_APPLICATION_CREDENTIALS: '/etc/secrets/firebase-sa.json'
+  });
+  assert.equal(res.ok, true);
+  assert.deepEqual(res.missing, []);
 });
 
 test('validateProductionEnv succeeds when all production secrets and Firebase credentials are set', () => {

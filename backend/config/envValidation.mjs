@@ -8,9 +8,12 @@ export function validateProductionEnv(env = process.env) {
   }
 
   const missing = [];
-  if (!env.RAZORPAY_KEY_ID?.trim()) missing.push('RAZORPAY_KEY_ID');
-  if (!env.RAZORPAY_KEY_SECRET?.trim()) missing.push('RAZORPAY_KEY_SECRET');
-  if (!env.RAZORPAY_WEBHOOK_SECRET?.trim()) missing.push('RAZORPAY_WEBHOOK_SECRET');
+  const razorpayEnabled = env.RAZORPAY_ENABLED?.trim().toLowerCase() === 'true';
+  if (razorpayEnabled) {
+    if (!env.RAZORPAY_KEY_ID?.trim()) missing.push('RAZORPAY_KEY_ID');
+    if (!env.RAZORPAY_KEY_SECRET?.trim()) missing.push('RAZORPAY_KEY_SECRET');
+    if (!env.RAZORPAY_WEBHOOK_SECRET?.trim()) missing.push('RAZORPAY_WEBHOOK_SECRET');
+  }
 
   const hasFirebaseCredentials = Boolean(
     env.GOOGLE_APPLICATION_CREDENTIALS?.trim() ||

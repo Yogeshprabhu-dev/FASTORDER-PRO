@@ -1,4 +1,5 @@
 import { validatePlan } from './plans.mjs';
+import { MembershipActivationService } from './membershipActivationService.mjs';
 
 /**
  * Idempotent server-side membership activation & payment state transitions.
@@ -8,6 +9,7 @@ export class MembershipService {
   constructor(store, clock = () => Date.now()) {
     this.store = store;
     this.clock = clock;
+    this.activationService = new MembershipActivationService(clock);
   }
 
   async recordOrderCreated({ captainId, orderId, planId }) {
@@ -49,41 +51,18 @@ export class MembershipService {
       }
 
       const serverNow = this.clock();
-      const user = await tx.getUser(captainId);
-      const currentExpiry = user?.membershipExpiryMillis ?? 0;
-      const baseTime = Math.max(currentExpiry, serverNow);
-      const newExpiry = baseTime + plan.durationHours * 60 * 60 * 1000;
-
-      const subscriptionId = `sub_${orderId}`;
-      const subscription = {
-        id: subscriptionId,
+      const { subscription } = await this.activationService.activateInTransaction(tx, {
         captainId,
-        orderId,
-        paymentId,
         planId: plan.id,
-        planSnapshot: {
-          name: plan.name,
-          priceInr: plan.priceInr,
-          durationHours: plan.durationHours
-        },
-        complimentary: false,
-        activatedAtMillis: serverNow,
-        expiresAtMillis: newExpiry,
-        status: 'ACTIVE'
-      };
+        sourceReferenceId: orderId,
+        paymentId,
+        complimentary: false
+      });
 
       await tx.updatePayment(orderId, {
         paymentId,
         status: 'CAPTURED_VERIFIED',
         updatedAtMillis: serverNow
-      });
-      await tx.saveSubscription(subscriptionId, subscription);
-      await tx.updateUserMembership(captainId, {
-        membershipStatus: 'ACTIVE',
-        activePlanId: plan.id,
-        membershipActivatedAtMillis: serverNow,
-        membershipExpiryMillis: newExpiry,
-        complimentary: false
       });
 
       return { alreadyProcessed: false, subscription };

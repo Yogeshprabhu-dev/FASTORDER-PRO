@@ -18,6 +18,14 @@
    ```
 3. `provisionOwner.mjs` checks `owner_accounts` and fails with `OWNER_ALREADY_EXISTS` if an active owner already exists.
 
-## 4. Audit Logging
+## 4. Manual UPI Payment Approval & Rejection
+- From **Owner Admin Panel -> Payments**, the single authorized owner can filter `payment_requests` (`SUBMITTED`, `UNDER_REVIEW`, `AWAITING_PAYMENT`, `APPROVED`, `REJECTED`, `ALL`), view authorized payment proof screenshots, and approve or reject requests.
+- **Approval (`POST /api/owner/payment-requests/:id/approve`)**:
+  - Requires fresh owner authentication (`auth_time <= 900s`), `requireOwner(true)`, and forbids self-approval (`captainUid === ownerUid`).
+  - Verifies status, server-side plan price, and UTR uniqueness (`used_utrs/{utr}`), then atomically activates membership and writes an immutable `audit_logs` entry.
+- **Rejection (`POST /api/owner/payment-requests/:id/reject`)**:
+  - Requires a non-empty `reason`, records `REJECTED` + `rejectionReason`, releases any non-approved UTR lock, keeps membership inactive, and logs an `audit_logs` entry.
+
+## 5. Audit Logging
 - Every privileged owner action (block/unblock, membership grant/extend/deactivate, plan update, ticket reply, announcement, settings update) atomically appends an immutable entry to `audit_logs`.
 - Firestore rules block all client writes (`allow write: if false;`) to `audit_logs` and `owner_accounts`.

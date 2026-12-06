@@ -9,6 +9,6 @@
 | Smart Filters & Stay in Area | Yes | Yes | N/A | Pending | N/A |
 | 5 Platform Profiles & Assisted Acceptance | Yes (`deviceVerified = false`) | Yes | N/A | Pending | **Not verified** (Auto-accept locked) |
 | Order History (Room) & Earnings | Yes | Yes | Pending | Pending | Pending |
-| Membership & Razorpay Checkout | Yes | Yes (Android + Node) | **Pending deployment** | Pending | N/A |
+| Membership (Manual UPI + Future Razorpay Path) | Yes (`MANUAL_UPI` active, `razorpayEnabled = false`) | Yes (Android + Node) | **Pending deployment** | Pending | N/A |
 | Private Owner Admin Panel | Yes | Yes (Android + Node) | **Pending deployment** | Pending | N/A |
 | Customer Support & FAQs | Yes | Yes (Android + Node) | **Pending deployment** | Pending | N/A |

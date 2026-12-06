@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "start": "node server.mjs",
-    "test": "node --test test/paymentSecurity.test.mjs test/ownerSecurity.test.mjs test/supportSecurity.test.mjs test/securityAudit.test.mjs test/renderReadiness.test.mjs"
+    "test": "node --test test/paymentSecurity.test.mjs test/ownerSecurity.test.mjs test/supportSecurity.test.mjs test/securityAudit.test.mjs test/renderReadiness.test.mjs test/manualUpiPayment.test.mjs"
   },
   "dependencies": {
     "express": "^4.21.2",

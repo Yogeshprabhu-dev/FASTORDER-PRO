@@ -8,18 +8,37 @@ import { OwnerService } from './owner-security/ownerService.mjs';
 import { SupportService } from './support/supportService.mjs';
 import { RateLimiter, rateLimitMiddleware } from './security/rateLimiter.mjs';
 import { parseFirebaseServiceAccount, validateProductionEnv } from './config/envValidation.mjs';
+import { getPaymentConfig } from './config/paymentConfig.mjs';
+import { PaymentService } from './payments/paymentService.mjs';
+import {
+  assertScreenshotAccess,
+  buildSafeScreenshotPath,
+  MAX_SCREENSHOT_BYTES,
+  validateScreenshotUpload
+} from './payments/screenshotStorage.mjs';
 
 validateProductionEnv(process.env);
 
+const configuredStorageBucket = process.env.FIREBASE_STORAGE_BUCKET?.trim() || undefined;
 if (!admin.apps.length) {
   const serviceAccount = parseFirebaseServiceAccount(process.env);
   if (serviceAccount) {
     admin.initializeApp({
-      credential: admin.credential.cert(serviceAccount)
+      credential: admin.credential.cert(serviceAccount),
+      ...(configuredStorageBucket ? { storageBucket: configuredStorageBucket } : {})
     });
   } else {
-    admin.initializeApp();
+    admin.initializeApp(
+      configuredStorageBucket ? { storageBucket: configuredStorageBucket } : undefined
+    );
   }
+}
+
+if (
+  (process.env.NODE_ENV === 'production' || process.env.RENDER === 'true') &&
+  !process.env.FASTORDER_UPI_ID?.trim()
+) {
+  console.warn('FASTORDER_UPI_ID is not set; /api/payments/config will report upiConfigured=false.');
 }
 
 const db = admin.firestore();
@@ -31,6 +50,37 @@ const firestoreStore = {
   async savePayment(orderId, data) {
     await db.collection('payments').doc(orderId).set(data, { merge: true });
   },
+  async savePaymentRequest(paymentRequestId, data) {
+    await db.collection('payment_requests').doc(paymentRequestId).set(data);
+  },
+  async getPaymentRequest(paymentRequestId) {
+    const snap = await db.collection('payment_requests').doc(paymentRequestId).get();
+    return snap.exists ? snap.data() : null;
+  },
+  async listPaymentRequestsByCaptain(captainUid) {
+    const snap = await db.collection('payment_requests')
+      .where('captainUid', '==', captainUid)
+      .orderBy('createdAtMillis', 'desc')
+      .limit(50)
+      .get();
+    return snap.docs.map((d) => d.data());
+  },
+  async listPaymentRequestsForOwner({ status = '', query = '' } = {}) {
+    let ref = db.collection('payment_requests');
+    if (status) {
+      ref = ref.where('status', '==', status.toUpperCase());
+    }
+    const snap = await ref.orderBy('createdAtMillis', 'desc').limit(150).get();
+    const q = query.trim().toLowerCase();
+    return snap.docs
+      .map((d) => d.data())
+      .filter((item) => !q ||
+        item.paymentRequestId?.toLowerCase().includes(q) ||
+        item.captainUid?.toLowerCase().includes(q) ||
+        item.captainId?.toLowerCase().includes(q) ||
+        item.utrReference?.toLowerCase().includes(q) ||
+        item.planId?.toLowerCase().includes(q));
+  },
   async runTransaction(fn) {
     return db.runTransaction(async (t) => {
       const txAdapter = {
@@ -38,8 +88,28 @@ const firestoreStore = {
           const snap = await t.get(db.collection('payments').doc(orderId));
           return snap.exists ? snap.data() : null;
         },
+        async savePayment(orderId, data) {
+          t.set(db.collection('payments').doc(orderId), data, { merge: true });
+        },
         async updatePayment(orderId, patch) {
           t.update(db.collection('payments').doc(orderId), patch);
+        },
+        async getPaymentRequest(paymentRequestId) {
+          const snap = await t.get(db.collection('payment_requests').doc(paymentRequestId));
+          return snap.exists ? snap.data() : null;
+        },
+        async updatePaymentRequest(paymentRequestId, patch) {
+          t.update(db.collection('payment_requests').doc(paymentRequestId), patch);
+        },
+        async getUsedUtr(utr) {
+          const snap = await t.get(db.collection('used_utrs').doc(utr));
+          return snap.exists ? snap.data() : null;
+        },
+        async saveUsedUtr(utr, data) {
+          t.set(db.collection('used_utrs').doc(utr), data);
+        },
+        async deleteUsedUtr(utr) {
+          t.delete(db.collection('used_utrs').doc(utr));
         },
         async getUser(uid) {
           const snap = await t.get(db.collection('users').doc(uid));
@@ -62,6 +132,10 @@ const firestoreStore = {
         },
         async saveSubscription(subId, data) {
           t.set(db.collection('subscriptions').doc(subId), data);
+        },
+        async saveAuditLog(entry) {
+          const ref = db.collection('audit_logs').doc();
+          t.set(ref, { id: ref.id, ...entry });
         }
       };
       return fn(txAdapter);
@@ -266,8 +340,24 @@ app.get('/health', (_req, res) => {
   res.status(200).json({ status: 'ok' });
 });
 
+const paymentService = new PaymentService({
+  store: firestoreStore,
+  configProvider: () => getPaymentConfig(process.env)
+});
+
+function resolveStorageBucketName() {
+  return (
+    process.env.FIREBASE_STORAGE_BUCKET?.trim() ||
+    admin.app().options?.storageBucket?.trim() ||
+    ''
+  );
+}
+
 // Raw body required for Razorpay webhook HMAC verification
 app.post('/api/webhooks/razorpay', express.raw({ type: 'application/json', limit: '128kb' }), async (req, res) => {
+  if (!getPaymentConfig(process.env).razorpayEnabled) {
+    return res.status(503).json({ error: 'RAZORPAY_DISABLED' });
+  }
   const rawBody = req.body.toString('utf8');
   const signature = req.headers['x-razorpay-signature'];
   const eventId = req.headers['x-razorpay-event-id'];
@@ -285,13 +375,157 @@ app.post('/api/webhooks/razorpay', express.raw({ type: 'application/json', limit
   res.status(result.status).json(result.body);
 });
 
+// Raw binary upload for private payment proof screenshots (before express.json)
+app.post(
+  '/api/payments/requests/:id/screenshot',
+  rateLimitMiddleware(sensitiveLimiter),
+  requireAuth,
+  express.raw({
+    type: ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'],
+    limit: MAX_SCREENSHOT_BYTES
+  }),
+  async (req, res) => {
+    try {
+      const bucketName = resolveStorageBucketName();
+      if (!bucketName) {
+        return res.status(503).json({
+          error: 'STORAGE_NOT_CONFIGURED',
+          message: 'Firebase Storage bucket is not configured on the backend.'
+        });
+      }
+
+      const existingReq = await firestoreStore.getPaymentRequest(req.params.id);
+      if (!existingReq) {
+        return res.status(404).json({ error: 'PAYMENT_REQUEST_NOT_FOUND' });
+      }
+      if (existingReq.captainUid !== req.user.uid) {
+        return res.status(403).json({ error: 'FORBIDDEN_PAYMENT_REQUEST' });
+      }
+
+      const { mimeType, extension } = validateScreenshotUpload({
+        buffer: req.body,
+        declaredMimeType: req.headers['content-type']?.toString()
+      });
+
+      const objectPath = buildSafeScreenshotPath({
+        captainUid: req.user.uid,
+        paymentRequestId: req.params.id,
+        extension
+      });
+
+      const bucket = admin.storage().bucket(bucketName);
+      const file = bucket.file(objectPath);
+      await file.save(req.body, {
+        resumable: false,
+        metadata: {
+          contentType: mimeType,
+          cacheControl: 'private, no-store',
+          metadata: {
+            captainUid: req.user.uid,
+            paymentRequestId: req.params.id
+          }
+        }
+      });
+
+      const updated = await paymentService.attachScreenshot({
+        captainUid: req.user.uid,
+        paymentRequestId: req.params.id,
+        screenshotStoragePath: objectPath
+      });
+      res.json({ paymentRequest: updated });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  }
+);
+
 app.use(express.json({ limit: '64kb' }));
 app.use('/api/payments', rateLimitMiddleware(sensitiveLimiter));
 app.use('/api/owner', rateLimitMiddleware(sensitiveLimiter));
 app.use('/api/support', rateLimitMiddleware(generalLimiter));
 
-// Captain payment endpoints
+// Captain Manual UPI & Payment Configuration endpoints
+app.get('/api/payments/config', requireAuth, async (_req, res) => {
+  const cfg = paymentService.getPublicConfig();
+  const supportConfig = await supportService.getPublicConfig().catch(() => null);
+  res.json({
+    ...cfg,
+    storageConfigured: Boolean(resolveStorageBucketName()),
+    supportWhatsappNumber: supportConfig?.whatsappNumber || ''
+  });
+});
+
+app.get('/api/payments/requests', requireAuth, async (req, res) => {
+  const requests = await paymentService.listCaptainPaymentRequests(req.user.uid);
+  res.json({ requests });
+});
+
+app.post('/api/payments/requests', requireAuth, async (req, res) => {
+  try {
+    const userSnap = await db.collection('users').doc(req.user.uid).get();
+    const captainId = userSnap.exists ? (userSnap.data()?.uid || req.user.uid) : req.user.uid;
+    const created = await paymentService.createPaymentRequest({
+      captainUid: req.user.uid,
+      captainId,
+      planId: req.body?.planId,
+      clientRequestedProvider: req.body?.paymentProvider || null
+    });
+    res.status(201).json({ paymentRequest: created });
+  } catch (err) {
+    const status = err.message === 'PAYMENT_PROVIDER_MISMATCH' ? 403 : 400;
+    res.status(status).json({ error: err.message });
+  }
+});
+
+app.post('/api/payments/requests/:id/submit', requireAuth, async (req, res) => {
+  try {
+    const updated = await paymentService.submitPaymentDetails({
+      captainUid: req.user.uid,
+      paymentRequestId: req.params.id,
+      utrReference: req.body?.utrReference,
+      screenshotStoragePath: req.body?.screenshotStoragePath || null
+    });
+    res.json({ paymentRequest: updated });
+  } catch (err) {
+    const status = err.message === 'FORBIDDEN_PAYMENT_REQUEST' ? 403 : 400;
+    res.status(status).json({ error: err.message });
+  }
+});
+
+app.get('/api/payments/requests/:id/screenshot', requireAuth, async (req, res) => {
+  try {
+    const bucketName = resolveStorageBucketName();
+    if (!bucketName) {
+      return res.status(503).json({ error: 'STORAGE_NOT_CONFIGURED' });
+    }
+    const paymentRequest = await firestoreStore.getPaymentRequest(req.params.id);
+    if (!paymentRequest) {
+      return res.status(404).json({ error: 'PAYMENT_REQUEST_NOT_FOUND' });
+    }
+    const ownerAccount = await ownerStore.getOwnerAccount(req.user.uid);
+    const isOwner = Boolean(ownerAccount?.active && ownerAccount?.role === 'owner');
+    const objectPath = assertScreenshotAccess({
+      requesterUid: req.user.uid,
+      isOwner,
+      paymentRequest
+    });
+    const file = admin.storage().bucket(bucketName).file(objectPath);
+    const [metadata] = await file.getMetadata();
+    const [bytes] = await file.download();
+    res.setHeader('Content-Type', metadata?.contentType || 'image/jpeg');
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.send(bytes);
+  } catch (err) {
+    const status = err.message === 'FORBIDDEN_SCREENSHOT_ACCESS' ? 403 : 404;
+    res.status(status).json({ error: err.message });
+  }
+});
+
+// Future Razorpay endpoints (disabled while activePaymentProvider === MANUAL_UPI)
 app.post('/api/payments/create-order', requireAuth, async (req, res) => {
+  if (!getPaymentConfig(process.env).razorpayEnabled) {
+    return res.status(503).json({ error: 'RAZORPAY_DISABLED' });
+  }
   const plan = validatePlan(req.body?.planId);
   if (!plan) return res.status(400).json({ error: 'INVALID_PLAN' });
   if (!RAZORPAY_KEY_ID || !RAZORPAY_KEY_SECRET) {
@@ -330,6 +564,9 @@ app.post('/api/payments/create-order', requireAuth, async (req, res) => {
 });
 
 app.post('/api/payments/verify', requireAuth, async (req, res) => {
+  if (!getPaymentConfig(process.env).razorpayEnabled) {
+    return res.status(503).json({ error: 'RAZORPAY_DISABLED' });
+  }
   if (!RAZORPAY_KEY_SECRET) {
     return res.status(503).json({ error: 'PAYMENT_GATEWAY_NOT_CONFIGURED' });
   }
@@ -420,6 +657,67 @@ app.get('/api/owner/payments', requireAuth, requireOwner(false), async (req, res
     status: req.query?.status?.toString() || ''
   });
   res.json({ payments });
+});
+
+app.get('/api/owner/payment-requests', requireAuth, requireOwner(false), async (req, res) => {
+  const requests = await paymentService.listOwnerPaymentRequests({
+    status: req.query?.status?.toString() || '',
+    query: req.query?.q?.toString() || ''
+  });
+  res.json({ requests });
+});
+
+app.get('/api/owner/payment-requests/:id/screenshot', requireAuth, requireOwner(false), async (req, res) => {
+  try {
+    const bucketName = resolveStorageBucketName();
+    if (!bucketName) {
+      return res.status(503).json({ error: 'STORAGE_NOT_CONFIGURED' });
+    }
+    const paymentRequest = await firestoreStore.getPaymentRequest(req.params.id);
+    if (!paymentRequest) {
+      return res.status(404).json({ error: 'PAYMENT_REQUEST_NOT_FOUND' });
+    }
+    const objectPath = assertScreenshotAccess({
+      requesterUid: req.user.uid,
+      isOwner: true,
+      paymentRequest
+    });
+    const file = admin.storage().bucket(bucketName).file(objectPath);
+    const [metadata] = await file.getMetadata();
+    const [bytes] = await file.download();
+    res.setHeader('Content-Type', metadata?.contentType || 'image/jpeg');
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.send(bytes);
+  } catch (err) {
+    res.status(404).json({ error: err.message });
+  }
+});
+
+app.post('/api/owner/payment-requests/:id/approve', requireAuth, requireOwner(true), async (req, res) => {
+  try {
+    const result = await paymentService.approvePaymentRequest({
+      ownerUid: req.user.uid,
+      paymentRequestId: req.params.id,
+      note: req.body?.note || ''
+    });
+    res.json(result);
+  } catch (err) {
+    const status = err.message === 'SELF_APPROVAL_FORBIDDEN' ? 403 : 400;
+    res.status(status).json({ error: err.message });
+  }
+});
+
+app.post('/api/owner/payment-requests/:id/reject', requireAuth, requireOwner(true), async (req, res) => {
+  try {
+    const result = await paymentService.rejectPaymentRequest({
+      ownerUid: req.user.uid,
+      paymentRequestId: req.params.id,
+      reason: req.body?.reason
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
 });
 
 app.get('/api/owner/support', requireAuth, requireOwner(false), async (req, res) => {

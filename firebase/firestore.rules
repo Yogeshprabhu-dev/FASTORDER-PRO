@@ -76,10 +76,19 @@ service cloud.firestore {
       allow write: if isOwner();
     }
 
-    // Payments and subscriptions: written ONLY by trusted server-side backend (Admin SDK)
+    // Payments, payment requests, used UTR locks, and subscriptions: written ONLY by trusted server-side backend (Admin SDK)
     match /payments/{paymentId} {
       allow read: if (isSignedIn() && resource.data.captainId == request.auth.uid) || isOwner();
       allow write: if false;
+    }
+
+    match /payment_requests/{requestId} {
+      allow read: if (isSignedIn() && resource.data.captainUid == request.auth.uid) || isOwner();
+      allow write: if false;
+    }
+
+    match /used_utrs/{utr} {
+      allow read, write: if false;
     }
 
     match /subscriptions/{subId} {
