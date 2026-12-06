@@ -1,31 +1,43 @@
-# Gradle
-.gradle/
-build/
-*/build/
-*/*/build/
-local.properties
 
-# Android Studio / IntelliJ
-.idea/
-*.iml
-captures/
-.cxx/
-*.apk
-*.aab
-*.ap_
-*.dex
-*.class
-
-# Keystores & Secrets
+# Secrets and credentials
+.env
+.env.*
+!.env.example
 *.jks
 *.keystore
 keystore.properties
 google-services.json
 serviceAccountKey.json
-.env
-*.secret
+service-account*.json
+*service-account*.json
+firebase-adminsdk*.json
+.npmrc
+
+# Dependencies
+node_modules/
 backend/node_modules/
 
-# OS
+# Android / Gradle generated files
+.gradle/
+**/.gradle/
+**/build/
+local.properties
+captures/
+.externalNativeBuild/
+.cxx/
+
+# IDE files
+.idea/
+*.iml
+.vscode/
+
+# Logs and temporary files
+*.log
+*.tmp
 .DS_Store
 Thumbs.db
+
+# Private keys and certificates
+*.pem
+*.p12
+*.pfx
