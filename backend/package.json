@@ -1,0 +1,14 @@
+{
+  "name": "fastorder-pro-backend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test test/paymentSecurity.test.mjs test/ownerSecurity.test.mjs test/supportSecurity.test.mjs test/securityAudit.test.mjs test/renderReadiness.test.mjs"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "firebase-admin": "^13.2.0"
+  }
+}

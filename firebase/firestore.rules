@@ -1,0 +1,150 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isSelf(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isOwner() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/owner_accounts/$(request.auth.uid))
+        && get(/databases/$(database)/documents/owner_accounts/$(request.auth.uid)).data.active == true
+        && get(/databases/$(database)/documents/owner_accounts/$(request.auth.uid)).data.role == 'owner';
+    }
+
+    // Captain user profiles
+    match /users/{userId} {
+      allow read: if isSelf(userId) || isOwner();
+
+      // Registration: captain can only create their own profile with safe defaults
+      allow create: if isSelf(userId)
+        && request.resource.data.uid == userId
+        && request.resource.data.role == 'captain'
+        && request.resource.data.accountStatus == 'ACTIVE'
+        && request.resource.data.membershipStatus == 'NONE'
+        && request.resource.data.deletionRequested == false
+        && !('activePlanId' in request.resource.data && request.resource.data.activePlanId != null)
+        && !('membershipExpiryAt' in request.resource.data && request.resource.data.membershipExpiryAt != null);
+
+      // Profile updates: captain may only edit permitted profile fields or request deletion.
+      // Role, accountStatus, membershipStatus, membershipExpiryAt, activePlanId, complimentary
+      // are strictly protected and can only be updated by trusted backend / owner.
+      allow update: if (
+        isSelf(userId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'displayName',
+          'phone',
+          'city',
+          'deletionRequested',
+          'deletionRequestedAt',
+          'updatedAt'
+        ])
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.email == resource.data.email
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.accountStatus == resource.data.accountStatus
+        && request.resource.data.membershipStatus == resource.data.membershipStatus
+      ) || isOwner();
+
+      allow delete: if false;
+    }
+
+    // Exactly one owner account provisioned out-of-band via Admin SDK / Console
+    match /owner_accounts/{ownerId} {
+      allow read: if isSelf(ownerId) && isOwner();
+      allow write: if false;
+    }
+
+    // Membership plans, platform settings, announcements
+    match /plans/{planId} {
+      allow read: if isSignedIn();
+      allow write: if isOwner();
+    }
+
+    match /platform_settings/{docId} {
+      allow read: if isSignedIn();
+      allow write: if isOwner();
+    }
+
+    match /announcements/{docId} {
+      allow read: if isSignedIn();
+      allow write: if isOwner();
+    }
+
+    // Payments and subscriptions: written ONLY by trusted server-side backend (Admin SDK)
+    match /payments/{paymentId} {
+      allow read: if (isSignedIn() && resource.data.captainId == request.auth.uid) || isOwner();
+      allow write: if false;
+    }
+
+    match /subscriptions/{subId} {
+      allow read: if (isSignedIn() && resource.data.captainId == request.auth.uid) || isOwner();
+      allow write: if false;
+    }
+
+    // Per-captain filter preferences
+    match /captain_filters/{userId} {
+      allow read, write: if isSelf(userId) || isOwner();
+    }
+
+    // Order events & history
+    match /order_events/{eventId} {
+      allow read: if (isSignedIn() && resource.data.captainId == request.auth.uid) || isOwner();
+      allow create: if isSignedIn() && request.resource.data.captainId == request.auth.uid;
+      allow update: if isSignedIn()
+        && resource.data.captainId == request.auth.uid
+        && request.resource.data.captainId == request.auth.uid;
+      allow delete: if false;
+    }
+
+    match /order_history/{historyId} {
+      allow read: if (isSignedIn() && resource.data.captainId == request.auth.uid) || isOwner();
+      allow create: if isSignedIn() && request.resource.data.captainId == request.auth.uid;
+      allow update: if isSignedIn()
+        && resource.data.captainId == request.auth.uid
+        && request.resource.data.captainId == request.auth.uid;
+      allow delete: if false;
+    }
+
+    // Customer support tickets & messages
+    match /support_tickets/{ticketId} {
+      allow read: if (isSignedIn() && resource.data.captainId == request.auth.uid) || isOwner();
+      allow create: if isSignedIn()
+        && request.resource.data.captainId == request.auth.uid
+        && request.resource.data.status == 'OPEN'
+        && !('internalNote' in request.resource.data)
+        && !('privateNote' in request.resource.data);
+      allow update: if isOwner();
+      allow delete: if false;
+    }
+
+    // Internal owner notes are strictly server-only; captains can never read them
+    match /support_internal_notes/{ticketId} {
+      allow read, write: if false;
+    }
+
+    match /support_messages/{messageId} {
+      allow read: if (isSignedIn() && resource.data.captainId == request.auth.uid) || isOwner();
+      allow create: if isSignedIn() && (
+        request.resource.data.captainId == request.auth.uid || isOwner()
+      );
+      allow update, delete: if false;
+    }
+
+    match /faqs/{faqId} {
+      allow read: if isSignedIn() && (resource.data.published == true || isOwner());
+      allow write: if isOwner();
+    }
+
+    // Audit logs: immutable from client; written by trusted backend only
+    match /audit_logs/{logId} {
+      allow read: if isOwner();
+      allow write: if false;
+    }
+  }
+}

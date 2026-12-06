@@ -1,0 +1,4 @@
+<resources>
+    <string name="accessibility_service_label">FASTORDER PRO Order Observer</string>
+    <string name="accessibility_service_description">Observes supported driver app order screens (Rapido Captain, Uber Driver, Ola Driver, Namma Yatri, Porter) to detect incoming orders locally. Does not read passwords, OTPs, or unrelated apps.</string>
+</resources>
