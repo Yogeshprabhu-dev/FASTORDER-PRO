@@ -38,6 +38,23 @@ data class OwnerPaymentItem(
     val createdAtMillis: Long
 )
 
+data class OwnerPaymentRequestItem(
+    val paymentRequestId: String,
+    val captainUid: String,
+    val captainId: String,
+    val planId: String,
+    val planName: String,
+    val amountInr: Int,
+    val amountPaise: Int,
+    val utrReference: String?,
+    val screenshotStoragePath: String?,
+    val status: String,
+    val createdAtMillis: Long,
+    val submittedAtMillis: Long? = null,
+    val reviewedAtMillis: Long? = null,
+    val rejectionReason: String? = null
+)
+
 data class OwnerSupportTicket(
     val id: String,
     val captainId: String,

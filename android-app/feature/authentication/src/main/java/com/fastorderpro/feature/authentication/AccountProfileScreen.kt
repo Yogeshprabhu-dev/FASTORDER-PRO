@@ -1,24 +1,38 @@
 package com.fastorderpro.feature.authentication
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CardMembership
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Logout
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.PrivacyTip
+import androidx.compose.material.icons.rounded.SettingsBrightness
+import androidx.compose.material.icons.rounded.SupportAgent
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -28,6 +42,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -37,11 +53,21 @@ import com.fastorderpro.core.database.model.CaptainProfile
 import com.fastorderpro.core.database.repository.ProfileLoadState
 import com.fastorderpro.core.designsystem.component.BadgeTone
 import com.fastorderpro.core.designsystem.component.FastOrderCard
+import com.fastorderpro.core.designsystem.component.FastOrderConfirmDialog
+import com.fastorderpro.core.designsystem.component.FastOrderErrorBanner
+import com.fastorderpro.core.designsystem.component.FastOrderPrimaryButton
+import com.fastorderpro.core.designsystem.component.FastOrderScreenHeader
+import com.fastorderpro.core.designsystem.component.FastOrderSecondaryButton
+import com.fastorderpro.core.designsystem.component.FastOrderTextField
 import com.fastorderpro.core.designsystem.component.StatusBadge
 import com.fastorderpro.core.designsystem.theme.FastOrderColors
+import com.fastorderpro.core.designsystem.theme.FastOrderSpacing
+import com.fastorderpro.core.designsystem.theme.ThemePreference
 
 @Composable
 fun AccountProfileRoute(
+    themePreference: ThemePreference = ThemePreference.SYSTEM,
+    onSelectThemePreference: (ThemePreference) -> Unit = {},
     onOpenMembership: () -> Unit = {},
     onOpenSupport: () -> Unit = {},
     onOpenOwnerPortal: () -> Unit = {},
@@ -66,6 +92,8 @@ fun AccountProfileRoute(
         isLoading = uiState.isLoading,
         errorMessage = uiState.errorMessage ?: profileError,
         infoMessage = uiState.infoMessage,
+        themePreference = themePreference,
+        onSelectThemePreference = onSelectThemePreference,
         onOpenMembership = onOpenMembership,
         onOpenSupport = onOpenSupport,
         onOpenOwnerPortal = onOpenOwnerPortal,
@@ -75,6 +103,7 @@ fun AccountProfileRoute(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AccountProfileScreen(
     uid: String,
@@ -83,10 +112,12 @@ fun AccountProfileScreen(
     isLoading: Boolean,
     errorMessage: String?,
     infoMessage: String?,
+    themePreference: ThemePreference = ThemePreference.SYSTEM,
+    onSelectThemePreference: (ThemePreference) -> Unit = {},
     onOpenMembership: () -> Unit,
     onOpenSupport: () -> Unit,
     onOpenOwnerPortal: () -> Unit,
-    onSaveProfile: (String, String, String) -> Unit,
+    onSaveProfile: (displayName: String, phone: String, city: String) -> Unit,
     onRequestDeletion: () -> Unit,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier
@@ -95,193 +126,258 @@ fun AccountProfileScreen(
     var phone by remember(profile?.phone) { mutableStateOf(profile?.phone.orEmpty()) }
     var city by remember(profile?.city) { mutableStateOf(profile?.city.orEmpty()) }
     var showDeleteDialog by remember { mutableStateOf(false) }
-    var buildInfoTapCount by remember { mutableIntStateOf(0) }
+    var ownerTapCount by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(profile) {
-        if (profile != null) {
-            displayName = profile.displayName
-            phone = profile.phone
-            city = profile.city
+    LaunchedEffect(ownerTapCount) {
+        if (ownerTapCount >= 5) {
+            ownerTapCount = 0
+            onOpenOwnerPortal()
         }
-    }
-
-    if (showDeleteDialog) {
-        AlertDialog(
-            onDismissRequest = { showDeleteDialog = false },
-            title = { Text("Request Account Deletion?") },
-            text = {
-                Text("This marks your captain account for deletion and disables order automation. Verified payment and audit records are retained as required.")
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showDeleteDialog = false
-                        onRequestDeletion()
-                    }
-                ) {
-                    Text("Confirm Request", color = FastOrderColors.Error)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDeleteDialog = false }) {
-                    Text("Cancel", color = FastOrderColors.PrimaryTeal)
-                }
-            }
-        )
     }
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .padding(FastOrderSpacing.md),
+        verticalArrangement = Arrangement.spacedBy(FastOrderSpacing.sm)
     ) {
-        FastOrderCard {
-            Text("Captain Account", style = MaterialTheme.typography.headlineSmall)
-            Spacer(modifier = Modifier.height(8.dp))
-            Text("Captain ID: $uid", style = MaterialTheme.typography.bodyMedium)
-            Text("Email: $email", style = MaterialTheme.typography.bodyMedium)
-            Spacer(modifier = Modifier.height(10.dp))
+        FastOrderScreenHeader(
+            title = "Profile & Settings",
+            subtitle = "Account, appearance, membership, and privacy"
+        )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Account Status", style = MaterialTheme.typography.bodyLarge)
-                val status = profile?.accountStatus ?: AccountStatus.ACTIVE
-                StatusBadge(
-                    text = if (profile?.deletionRequested == true) "DELETION REQUESTED" else status.name,
-                    tone = when {
-                        profile?.deletionRequested == true -> BadgeTone.WARNING
-                        status == AccountStatus.ACTIVE -> BadgeTone.SUCCESS
-                        else -> BadgeTone.ERROR
-                    }
-                )
-            }
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Membership", style = MaterialTheme.typography.bodyLarge)
-                val membership = profile?.membershipStatus ?: MembershipStatus.NONE
-                StatusBadge(
-                    text = membership.name,
-                    tone = when (membership) {
-                        MembershipStatus.ACTIVE -> BadgeTone.SUCCESS
-                        MembershipStatus.EXPIRED -> BadgeTone.WARNING
-                        MembershipStatus.NONE -> BadgeTone.NEUTRAL
-                    }
-                )
-            }
-            Spacer(modifier = Modifier.height(10.dp))
-            OutlinedButton(
-                onClick = onOpenMembership,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Manage Membership & Plans", color = FastOrderColors.PrimaryTeal)
-            }
-            Spacer(modifier = Modifier.height(6.dp))
-            OutlinedButton(
-                onClick = onOpenSupport,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Customer Support & FAQs", color = FastOrderColors.PrimaryTeal)
+        errorMessage?.let { FastOrderErrorBanner(message = it) }
+
+        infoMessage?.let {
+            FastOrderCard {
+                Text(it, color = FastOrderColors.Success, style = MaterialTheme.typography.bodyMedium)
             }
         }
 
+        // Captain identity summary card
         FastOrderCard {
-            Text("Profile Details", style = MaterialTheme.typography.titleMedium)
-            Spacer(modifier = Modifier.height(10.dp))
-            OutlinedTextField(
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(FastOrderSpacing.sm)
+            ) {
+                val initial = (profile?.displayName?.firstOrNull() ?: email.firstOrNull() ?: 'C')
+                    .uppercaseChar().toString()
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(CircleShape)
+                        .background(FastOrderColors.PrimaryTeal.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = initial,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = FastOrderColors.PrimaryTeal,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = profile?.displayName?.ifBlank { "Captain" } ?: "Captain",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = FastOrderColors.TextMain
+                    )
+                    Text(
+                        text = email.ifBlank { profile?.email.orEmpty() },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = FastOrderColors.TextSecondary
+                    )
+                    Text(
+                        text = "ID: ${uid.ifBlank { profile?.uid.orEmpty() }}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = FastOrderColors.TextMuted
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(FastOrderSpacing.sm))
+            Row(horizontalArrangement = Arrangement.spacedBy(FastOrderSpacing.xs)) {
+                StatusBadge(
+                    text = if (profile?.deletionRequested == true) {
+                        "DELETION REQUESTED"
+                    } else {
+                        "Account: ${profile?.accountStatus?.name ?: AccountStatus.ACTIVE.name}"
+                    },
+                    tone = when {
+                        profile?.accountStatus == AccountStatus.BLOCKED -> BadgeTone.ERROR
+                        profile?.deletionRequested == true -> BadgeTone.WARNING
+                        else -> BadgeTone.SUCCESS
+                    }
+                )
+                StatusBadge(
+                    text = "Plan: ${profile?.membershipStatus?.name ?: MembershipStatus.NONE.name}",
+                    tone = when (profile?.membershipStatus) {
+                        MembershipStatus.ACTIVE -> BadgeTone.SUCCESS
+                        MembershipStatus.EXPIRED -> BadgeTone.ERROR
+                        else -> BadgeTone.NEUTRAL
+                    }
+                )
+            }
+        }
+
+        // Theme preference selector
+        FastOrderCard {
+            Text("Appearance", style = MaterialTheme.typography.titleMedium, color = FastOrderColors.TextMain)
+            Text(
+                text = "Choose how FASTORDER PRO adapts to your device theme.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = FastOrderColors.TextSecondary
+            )
+            Spacer(modifier = Modifier.height(FastOrderSpacing.xs))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(FastOrderSpacing.xs),
+                verticalArrangement = Arrangement.spacedBy(FastOrderSpacing.xs)
+            ) {
+                ThemePreference.entries.forEach { option ->
+                    val selected = themePreference == option
+                    val icon = when (option) {
+                        ThemePreference.SYSTEM -> Icons.Rounded.SettingsBrightness
+                        ThemePreference.LIGHT -> Icons.Rounded.LightMode
+                        ThemePreference.DARK -> Icons.Rounded.DarkMode
+                    }
+                    FilterChip(
+                        selected = selected,
+                        onClick = { onSelectThemePreference(option) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        label = { Text(option.label) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = FastOrderColors.PrimaryTeal.copy(alpha = 0.16f),
+                            selectedLabelColor = FastOrderColors.PrimaryTeal,
+                            selectedLeadingIconColor = FastOrderColors.PrimaryTeal
+                        ),
+                        modifier = Modifier.defaultMinSize(minHeight = FastOrderSpacing.minTouchTarget)
+                    )
+                }
+            }
+        }
+
+        // Quick navigation: Membership & Support
+        FastOrderCard {
+            Text("Membership & Support", style = MaterialTheme.typography.titleMedium, color = FastOrderColors.TextMain)
+            Spacer(modifier = Modifier.height(FastOrderSpacing.xs))
+            FastOrderPrimaryButton(
+                text = "Membership & UPI Plans",
+                onClick = onOpenMembership,
+                icon = Icons.Rounded.CardMembership
+            )
+            Spacer(modifier = Modifier.height(FastOrderSpacing.xs))
+            FastOrderSecondaryButton(
+                text = "Customer Support & FAQs",
+                onClick = onOpenSupport,
+                icon = Icons.Rounded.SupportAgent
+            )
+        }
+
+        // Editable profile details
+        FastOrderCard {
+            Text("Captain Details", style = MaterialTheme.typography.titleMedium, color = FastOrderColors.TextMain)
+            Spacer(modifier = Modifier.height(FastOrderSpacing.sm))
+            FastOrderTextField(
                 value = displayName,
                 onValueChange = { displayName = it },
-                label = { Text("Full Name") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
+                label = "Display Name"
             )
-            Spacer(modifier = Modifier.height(10.dp))
-            OutlinedTextField(
+            Spacer(modifier = Modifier.height(FastOrderSpacing.xs))
+            FastOrderTextField(
                 value = phone,
                 onValueChange = { phone = it },
-                label = { Text("Phone Number") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
+                label = "Phone Number"
             )
-            Spacer(modifier = Modifier.height(10.dp))
-            OutlinedTextField(
+            Spacer(modifier = Modifier.height(FastOrderSpacing.xs))
+            FastOrderTextField(
                 value = city,
                 onValueChange = { city = it },
-                label = { Text("City") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
+                label = "City"
             )
-            Spacer(modifier = Modifier.height(12.dp))
-
-            if (errorMessage != null) {
-                Text(errorMessage, color = FastOrderColors.Error, style = MaterialTheme.typography.bodyMedium)
-                Spacer(modifier = Modifier.height(8.dp))
-            }
-            if (infoMessage != null) {
-                Text(infoMessage, color = FastOrderColors.Success, style = MaterialTheme.typography.bodyMedium)
-                Spacer(modifier = Modifier.height(8.dp))
-            }
-
-            Button(
+            Spacer(modifier = Modifier.height(FastOrderSpacing.sm))
+            FastOrderPrimaryButton(
+                text = "Save Profile",
                 onClick = { onSaveProfile(displayName, phone, city) },
-                enabled = !isLoading,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = FastOrderColors.PrimaryTeal,
-                    contentColor = FastOrderColors.OnPrimary
-                ),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Save Profile")
-            }
+                loading = isLoading
+            )
         }
 
+        // Notifications & Privacy summary
         FastOrderCard {
-            OutlinedButton(
-                onClick = onSignOut,
-                modifier = Modifier.fillMaxWidth()
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(FastOrderSpacing.xs)
             ) {
-                Text("Sign Out", color = FastOrderColors.TextMain)
+                Icon(Icons.Rounded.NotificationsActive, contentDescription = null, tint = FastOrderColors.PrimaryTeal)
+                Text("Notifications & Monitoring", style = MaterialTheme.typography.titleSmall, color = FastOrderColors.TextMain)
             }
-            Spacer(modifier = Modifier.height(8.dp))
-            TextButton(
-                onClick = { showDeleteDialog = true },
-                enabled = profile?.deletionRequested != true,
-                modifier = Modifier.fillMaxWidth()
+            Spacer(modifier = Modifier.height(FastOrderSpacing.xxs))
+            Text(
+                text = "A persistent foreground notification is shown whenever live order monitoring is active. You can pause or stop monitoring anytime from the Home tab.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = FastOrderColors.TextSecondary
+            )
+            Spacer(modifier = Modifier.height(FastOrderSpacing.sm))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(FastOrderSpacing.xs)
             ) {
-                Text(
-                    text = if (profile?.deletionRequested == true) {
-                        "Account Deletion Requested"
-                    } else {
-                        "Request Account Deletion"
-                    },
-                    color = FastOrderColors.Error
-                )
+                Icon(Icons.Rounded.PrivacyTip, contentDescription = null, tint = FastOrderColors.PrimaryTeal)
+                Text("Privacy & Data Storage", style = MaterialTheme.typography.titleSmall, color = FastOrderColors.TextMain)
             }
+            Spacer(modifier = Modifier.height(FastOrderSpacing.xxs))
+            Text(
+                text = "Order history stays in local Room storage with captain-scoped Firestore sync. Payment screenshots are stored privately and restricted to you and the authorized admin.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = FastOrderColors.TextSecondary
+            )
         }
 
-        // Discreet build-information entry; server enforces actual owner identity.
+        // Account actions
+        FastOrderCard {
+            FastOrderSecondaryButton(
+                text = "Log Out",
+                onClick = onSignOut,
+                icon = Icons.Rounded.Logout
+            )
+            Spacer(modifier = Modifier.height(FastOrderSpacing.xs))
+            FastOrderSecondaryButton(
+                text = "Request Account Deletion",
+                onClick = { showDeleteDialog = true },
+                icon = Icons.Rounded.DeleteOutline,
+                isDestructive = true
+            )
+        }
+
+        // Discreet build footer (5 taps opens Owner Portal)
         Text(
             text = "FASTORDER PRO • Build 1.0.0",
             style = MaterialTheme.typography.labelMedium,
             color = FastOrderColors.TextMuted,
             modifier = Modifier
                 .align(Alignment.CenterHorizontally)
-                .clickable {
-                    buildInfoTapCount++
-                    if (buildInfoTapCount >= 5) {
-                        buildInfoTapCount = 0
-                        onOpenOwnerPortal()
-                    }
-                }
-                .padding(vertical = 8.dp)
+                .clickable { ownerTapCount += 1 }
+                .padding(vertical = FastOrderSpacing.sm)
+        )
+    }
+
+    if (showDeleteDialog) {
+        FastOrderConfirmDialog(
+            title = "Request Account Deletion?",
+            message = "Your account will be marked PENDING_DELETION and automation will be disabled. This action is logged.",
+            confirmLabel = "Confirm",
+            isDestructive = true,
+            onConfirm = {
+                showDeleteDialog = false
+                onRequestDeletion()
+            },
+            onDismiss = { showDeleteDialog = false }
         )
     }
 }

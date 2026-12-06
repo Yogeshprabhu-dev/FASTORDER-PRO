@@ -1,5 +1,7 @@
 package com.fastorderpro.feature.owner
 
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -30,13 +33,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fastorderpro.core.designsystem.component.BadgeTone
 import com.fastorderpro.core.designsystem.component.FastOrderCard
+import com.fastorderpro.core.designsystem.component.FastOrderConfirmDialog
 import com.fastorderpro.core.designsystem.component.StatusBadge
 import com.fastorderpro.core.designsystem.theme.FastOrderColors
 
@@ -79,6 +87,11 @@ fun OwnerPortalRoute(
                 onManageMembership = viewModel::manageMembership,
                 onSavePlan = viewModel::savePlan,
                 onSearchPayments = viewModel::searchPayments,
+                onSearchPaymentRequests = viewModel::searchPaymentRequests,
+                onViewScreenshot = viewModel::viewPaymentScreenshot,
+                onDismissScreenshot = viewModel::dismissScreenshotPreview,
+                onApprovePaymentRequest = viewModel::approvePaymentRequest,
+                onRejectPaymentRequest = viewModel::rejectPaymentRequest,
                 onExportCsv = viewModel::exportPaymentsCsv,
                 onSearchTickets = viewModel::searchSupportTickets,
                 onReplyTicket = viewModel::replyTicket,
@@ -172,6 +185,11 @@ private fun OwnerConsoleScreen(
     onManageMembership: (String, String, Int, String, String, String?) -> Unit,
     onSavePlan: (String, String, Int, Int, Boolean, Boolean, String, String?) -> Unit,
     onSearchPayments: (String, String) -> Unit,
+    onSearchPaymentRequests: (String, String) -> Unit,
+    onViewScreenshot: (String) -> Unit,
+    onDismissScreenshot: () -> Unit,
+    onApprovePaymentRequest: (String, String) -> Unit,
+    onRejectPaymentRequest: (String, String) -> Unit,
     onExportCsv: () -> Unit,
     onSearchTickets: (String, String, String) -> Unit,
     onReplyTicket: (String, String, String, String) -> Unit,
@@ -180,6 +198,8 @@ private fun OwnerConsoleScreen(
     onPublishAnnouncement: (String, String) -> Unit,
     onLockAndExit: () -> Unit
 ) {
+    var auditQuery by remember { mutableStateOf("") }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -315,9 +335,174 @@ private fun OwnerConsoleScreen(
 
             OwnerTab.PAYMENTS -> {
                 item {
+                    if (state.previewScreenshotBytes != null && state.previewScreenshotRequestId != null) {
+                        val bmp = remember(state.previewScreenshotBytes) {
+                            BitmapFactory.decodeByteArray(
+                                state.previewScreenshotBytes,
+                                0,
+                                state.previewScreenshotBytes.size
+                            )
+                        }
+                        AlertDialog(
+                            onDismissRequest = onDismissScreenshot,
+                            title = { Text("Payment Screenshot (${state.previewScreenshotRequestId})") },
+                            text = {
+                                if (bmp != null) {
+                                    Image(
+                                        bitmap = bmp.asImageBitmap(),
+                                        contentDescription = "Payment screenshot",
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                } else {
+                                    Text("Unable to decode image.")
+                                }
+                            },
+                            confirmButton = {
+                                TextButton(onClick = onDismissScreenshot) { Text("Close") }
+                            }
+                        )
+                    }
+                    var reqQuery by remember { mutableStateOf("") }
+                    var reqStatus by remember { mutableStateOf("SUBMITTED") }
+                    FastOrderCard {
+                        Text("Manual UPI Payment Requests", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Verify actual credit in the FASTORDER PRO bank/UPI account before approving.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = FastOrderColors.TextSecondary
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = reqQuery,
+                            onValueChange = { reqQuery = it },
+                            label = { Text("Search Request / UTR / Captain ID") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("SUBMITTED", "UNDER_REVIEW", "AWAITING_PAYMENT", "APPROVED", "REJECTED", "").forEach { st ->
+                                FilterChip(
+                                    selected = reqStatus == st,
+                                    onClick = {
+                                        reqStatus = st
+                                        onSearchPaymentRequests(reqQuery, st)
+                                    },
+                                    label = { Text(st.ifEmpty { "ALL" }) }
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = { onSearchPaymentRequests(reqQuery, reqStatus) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Refresh Requests", color = FastOrderColors.PrimaryTeal)
+                        }
+                    }
+                }
+                items(state.paymentRequests, key = { it.paymentRequestId }) { req ->
+                    var rejectReason by remember(req.paymentRequestId) { mutableStateOf("") }
+                    var confirmApprove by remember(req.paymentRequestId) { mutableStateOf(false) }
+                    var confirmReject by remember(req.paymentRequestId) { mutableStateOf(false) }
+                    val dateFmt = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault())
+
+                    if (confirmApprove) {
+                        FastOrderConfirmDialog(
+                            title = "Approve Payment & Activate?",
+                            message = "Confirm you verified ₹${req.amountInr} (UTR: ${req.utrReference.orEmpty()}) in the FASTORDER PRO bank/UPI account for ${req.captainId}.",
+                            confirmLabel = "Approve",
+                            onConfirm = {
+                                confirmApprove = false
+                                onApprovePaymentRequest(req.paymentRequestId, "Verified in bank/UPI")
+                            },
+                            onDismiss = { confirmApprove = false }
+                        )
+                    }
+                    if (confirmReject) {
+                        FastOrderConfirmDialog(
+                            title = "Reject Payment Request?",
+                            message = "Reject ${req.paymentRequestId} for ${req.captainId} with reason: \"$rejectReason\"?",
+                            confirmLabel = "Reject",
+                            isDestructive = true,
+                            onConfirm = {
+                                confirmReject = false
+                                onRejectPaymentRequest(req.paymentRequestId, rejectReason)
+                            },
+                            onDismiss = { confirmReject = false }
+                        )
+                    }
+
+                    FastOrderCard {
+                        Text(
+                            "${req.planName} • ₹${req.amountInr} (${req.status})",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text("Request ID: ${req.paymentRequestId}", style = MaterialTheme.typography.labelSmall)
+                        Text("Captain ID: ${req.captainId}", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "UTR: ${req.utrReference ?: "Not submitted yet"}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = FastOrderColors.PrimaryTeal
+                        )
+                        Text(
+                            "Submitted: ${req.submittedAtMillis?.let { dateFmt.format(Date(it)) } ?: dateFmt.format(Date(req.createdAtMillis))}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = FastOrderColors.TextSecondary
+                        )
+                        req.rejectionReason?.let {
+                            Text("Rejection Reason: $it", color = FastOrderColors.Error, style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (req.screenshotStoragePath != null) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            OutlinedButton(
+                                onClick = { onViewScreenshot(req.paymentRequestId) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("View Screenshot", color = FastOrderColors.PrimaryTeal)
+                            }
+                        }
+                        if (req.status == "SUBMITTED" || req.status == "UNDER_REVIEW") {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            OutlinedTextField(
+                                value = rejectReason,
+                                onValueChange = { rejectReason = it },
+                                label = { Text("Rejection reason (required if rejecting)") },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = { confirmApprove = true },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = FastOrderColors.PrimaryTeal,
+                                        contentColor = FastOrderColors.OnPrimary
+                                    ),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Approve")
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        if (rejectReason.isNotBlank()) {
+                                            confirmReject = true
+                                        } else {
+                                            onRejectPaymentRequest(req.paymentRequestId, rejectReason)
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Reject", color = FastOrderColors.Error)
+                                }
+                            }
+                        }
+                    }
+                }
+                item {
                     var q by remember { mutableStateOf("") }
                     var status by remember { mutableStateOf("") }
                     FastOrderCard {
+                        Text("Verified Payment Ledger", style = MaterialTheme.typography.titleMedium)
+                        Spacer(modifier = Modifier.height(8.dp))
                         OutlinedTextField(
                             value = q,
                             onValueChange = { q = it },
@@ -361,7 +546,43 @@ private fun OwnerConsoleScreen(
                 }
             }
 
-            OwnerTab.PLANS -> {
+            OwnerTab.MEMBERSHIPS -> {
+                item {
+                    FastOrderCard {
+                        Text("Membership Summary", style = MaterialTheme.typography.titleMedium)
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            "Active: ${state.stats.activeMemberships} • Expired: ${state.stats.expiredMemberships}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = FastOrderColors.PrimaryTeal
+                        )
+                    }
+                }
+                items(state.captains, key = { "mem_${it.uid}" }) { cap ->
+                    FastOrderCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(cap.displayName.ifBlank { cap.email }, style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    "Plan: ${cap.activePlanId ?: "None"}" + if (cap.complimentary) " (Complimentary)" else "",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                            StatusBadge(
+                                text = cap.membershipStatus,
+                                tone = when (cap.membershipStatus) {
+                                    "ACTIVE" -> BadgeTone.SUCCESS
+                                    "EXPIRED" -> BadgeTone.ERROR
+                                    else -> BadgeTone.NEUTRAL
+                                }
+                            )
+                        }
+                    }
+                }
                 item {
                     var planId by remember { mutableStateOf("monthly") }
                     var planName by remember { mutableStateOf("Monthly") }
@@ -509,11 +730,70 @@ private fun OwnerConsoleScreen(
                         }
                     }
                 }
-                items(state.auditLogs, key = { it.id }) { log ->
+                item {
+                    FastOrderCard {
+                        OutlinedTextField(
+                            value = auditQuery,
+                            onValueChange = { auditQuery = it },
+                            label = { Text("Search Audit Logs (Action / Target / Actor)") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+                val filteredLogs = state.auditLogs.filter { log ->
+                    val q = auditQuery.trim()
+                    q.isEmpty() ||
+                        log.action.contains(q, ignoreCase = true) ||
+                        log.targetId.contains(q, ignoreCase = true) ||
+                        log.actorUid.contains(q, ignoreCase = true) ||
+                        log.reason.contains(q, ignoreCase = true)
+                }
+                items(filteredLogs, key = { it.id }) { log ->
+                    val dateFmt = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault())
                     FastOrderCard {
                         Text("${log.action} -> ${log.targetId}", style = MaterialTheme.typography.titleMedium)
                         Text("Actor: ${log.actorUid}", style = MaterialTheme.typography.labelMedium)
                         Text("Reason: ${log.reason}", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            dateFmt.format(Date(log.timestampMillis)),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = FastOrderColors.TextSecondary
+                        )
+                    }
+                }
+            }
+
+            OwnerTab.SETTINGS -> {
+                item {
+                    FastOrderCard {
+                        Text("Payment Provider Configuration", style = MaterialTheme.typography.titleMedium)
+                        Spacer(modifier = Modifier.height(4.dp))
+                        StatusBadge(text = "ACTIVE: MANUAL_UPI", tone = BadgeTone.TEAL)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            "Razorpay is disabled in this release. All plan prices (₹19 / ₹99 / ₹299) and UPI IDs are controlled by the backend environment.",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                }
+                item {
+                    FastOrderCard {
+                        Text("UPI & Screenshot Storage", style = MaterialTheme.typography.titleMedium)
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            "Configure FASTORDER_UPI_ID, FASTORDER_UPI_PAYEE_NAME, and FIREBASE_STORAGE_BUCKET on your Render backend service. Never store secrets in the APK.",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                }
+                item {
+                    FastOrderCard {
+                        Text("Support Configuration", style = MaterialTheme.typography.titleMedium)
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            "Support WhatsApp and phone numbers are served from backend support_config and can be updated via /api/owner/support/config.",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
                     }
                 }
             }

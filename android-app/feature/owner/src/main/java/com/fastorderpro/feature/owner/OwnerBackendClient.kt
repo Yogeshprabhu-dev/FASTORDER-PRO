@@ -40,6 +40,10 @@ interface OwnerBackendClient {
         reason: String
     ): Result<Unit>
     suspend fun searchPayments(idToken: String, query: String, status: String): Result<List<OwnerPaymentItem>>
+    suspend fun listPaymentRequests(idToken: String, query: String, status: String): Result<List<OwnerPaymentRequestItem>>
+    suspend fun fetchPaymentScreenshot(idToken: String, paymentRequestId: String): Result<ByteArray>
+    suspend fun approvePaymentRequest(idToken: String, paymentRequestId: String, note: String = ""): Result<Unit>
+    suspend fun rejectPaymentRequest(idToken: String, paymentRequestId: String, reason: String): Result<Unit>
     suspend fun listSupportTickets(idToken: String, query: String = "", status: String = "", category: String = ""): Result<List<OwnerSupportTicket>>
     suspend fun replySupportTicket(idToken: String, ticketId: String, reply: String, status: String, privateNote: String): Result<Unit>
     suspend fun listOwnerFaqs(idToken: String): Result<List<OwnerFaqItem>>
@@ -189,6 +193,92 @@ class HttpOwnerBackendClient @Inject constructor(
                     )
                 }
             }
+        }
+    }
+
+    override suspend fun listPaymentRequests(
+        idToken: String,
+        query: String,
+        status: String
+    ): Result<List<OwnerPaymentRequestItem>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val q = URLEncoder.encode(query, "UTF-8")
+            val st = URLEncoder.encode(status, "UTF-8")
+            val json = requestJson("GET", "$baseUrl/api/owner/payment-requests?q=$q&status=$st", idToken)
+            val arr = json.optJSONArray("requests") ?: JSONArray()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    add(
+                        OwnerPaymentRequestItem(
+                            paymentRequestId = o.optString("paymentRequestId"),
+                            captainUid = o.optString("captainUid"),
+                            captainId = o.optString("captainId"),
+                            planId = o.optString("planId"),
+                            planName = o.optString("planName"),
+                            amountInr = o.optInt("amountInr"),
+                            amountPaise = o.optInt("amountPaise"),
+                            utrReference = o.optString("utrReference").takeIf { it.isNotEmpty() && it != "null" },
+                            screenshotStoragePath = o.optString("screenshotStoragePath").takeIf { it.isNotEmpty() && it != "null" },
+                            status = o.optString("status"),
+                            createdAtMillis = o.optLong("createdAtMillis"),
+                            submittedAtMillis = o.optLong("submittedAtMillis").takeIf { it > 0L },
+                            reviewedAtMillis = o.optLong("reviewedAtMillis").takeIf { it > 0L },
+                            rejectionReason = o.optString("rejectionReason").takeIf { it.isNotEmpty() && it != "null" }
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    override suspend fun fetchPaymentScreenshot(
+        idToken: String,
+        paymentRequestId: String
+    ): Result<ByteArray> = withContext(Dispatchers.IO) {
+        runCatching {
+            val validatedBase = BackendUrlValidator.normalizeAndValidateHttpsUrl(baseUrl)
+                ?: error(BackendUrlValidator.PAYMENT_SERVICE_NOT_CONFIGURED_MESSAGE)
+            val conn = (URL("$validatedBase/api/owner/payment-requests/$paymentRequestId/screenshot").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 10_000
+                readTimeout = 20_000
+                setRequestProperty("Authorization", "Bearer $idToken")
+            }
+            try {
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    val text = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                    error("Screenshot fetch error ($code): $text")
+                }
+                conn.inputStream.use { it.readBytes() }
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
+    override suspend fun approvePaymentRequest(
+        idToken: String,
+        paymentRequestId: String,
+        note: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().put("note", note).toString()
+            requestJson("POST", "$baseUrl/api/owner/payment-requests/$paymentRequestId/approve", idToken, body)
+            Unit
+        }
+    }
+
+    override suspend fun rejectPaymentRequest(
+        idToken: String,
+        paymentRequestId: String,
+        reason: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().put("reason", reason).toString()
+            requestJson("POST", "$baseUrl/api/owner/payment-requests/$paymentRequestId/reject", idToken, body)
+            Unit
         }
     }
 

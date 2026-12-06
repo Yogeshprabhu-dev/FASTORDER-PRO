@@ -37,6 +37,8 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fastorderpro.core.designsystem.component.BadgeTone
 import com.fastorderpro.core.designsystem.component.FastOrderCard
+import com.fastorderpro.core.designsystem.component.FastOrderErrorBanner
+import com.fastorderpro.core.designsystem.component.FastOrderScreenHeader
 import com.fastorderpro.core.designsystem.component.StatusBadge
 import com.fastorderpro.core.designsystem.theme.FastOrderColors
 
@@ -125,16 +127,12 @@ fun SupportScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Customer Support", style = MaterialTheme.typography.headlineSmall)
-                TextButton(onClick = onBack) {
-                    Text("Back", color = FastOrderColors.TextSecondary)
-                }
-            }
+            FastOrderScreenHeader(
+                title = "Customer Support",
+                subtitle = "WhatsApp, call support, tickets & FAQs",
+                onBack = onBack
+            )
+            Spacer(modifier = Modifier.height(4.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SupportTab.entries.forEach { tab ->
                     FilterChip(
@@ -149,9 +147,7 @@ fun SupportScreen(
         val err = intentError ?: state.errorMessage
         if (err != null) {
             item {
-                FastOrderCard {
-                    Text(err, color = FastOrderColors.Error, style = MaterialTheme.typography.bodyMedium)
-                }
+                FastOrderErrorBanner(message = err)
             }
         }
 

@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import express from 'express';
 import { PaymentService } from '../payments/paymentService.mjs';
+import { createListPaymentRequestsHandler } from '../payments/paymentRouteHandlers.mjs';
 import { RazorpayProvider } from '../payments/providers/RazorpayProvider.mjs';
 import { getPaymentConfig } from '../config/paymentConfig.mjs';
 import {
@@ -290,4 +292,40 @@ test('firestore.rules locks payment_requests and used_utrs from client writes', 
   assert.match(rules, /match \/payment_requests\/\{requestId\}/);
   assert.match(rules, /resource\.data\.captainUid == request\.auth\.uid/);
   assert.match(rules, /match \/used_utrs\/\{utr\}/);
+});
+
+test('GET /api/payments/requests returns sanitized 500 JSON when Firestore query fails without crashing Express 4', async () => {
+  const loggedErrors = [];
+  const failingPaymentService = {
+    async listCaptainPaymentRequests() {
+      throw new Error('FAILED_PRECONDITION: The query requires an index');
+    }
+  };
+  const app = express();
+  app.use((req, _res, next) => {
+    req.user = { uid: 'cap-1' };
+    next();
+  });
+  app.get(
+    '/api/payments/requests',
+    createListPaymentRequestsHandler({
+      paymentService: failingPaymentService,
+      logger: { error: (...args) => loggedErrors.push(args.join(' ')) }
+    })
+  );
+
+  const server = await new Promise((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  try {
+    const { port } = server.address();
+    const res = await fetch(`http://127.0.0.1:${port}/api/payments/requests`);
+    assert.equal(res.status, 500);
+    const body = await res.json();
+    assert.deepEqual(body, { error: 'PAYMENT_REQUESTS_FETCH_FAILED' });
+    assert.equal(loggedErrors.length, 1);
+    assert.match(loggedErrors[0], /FAILED_PRECONDITION/);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
 });

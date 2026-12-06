@@ -18,10 +18,15 @@ import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.int
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -48,14 +53,21 @@ data class CreatedOrderResponse(
 
 interface PaymentBackendClient {
     fun isBackendConfigured(): Boolean
-    suspend fun createOrder(planId: String, idToken: String): Result<CreatedOrderResponse>
-    suspend fun verifyPayment(
-        orderId: String,
-        paymentId: String,
-        signature: String,
-        planId: String,
+    suspend fun getPaymentConfig(idToken: String): Result<UpiPaymentConfig>
+    suspend fun listPaymentRequests(idToken: String): Result<List<PaymentRequestItem>>
+    suspend fun createPaymentRequest(planId: String, idToken: String): Result<PaymentRequestItem>
+    suspend fun uploadScreenshot(
+        paymentRequestId: String,
+        mimeType: String,
+        bytes: ByteArray,
         idToken: String
-    ): Result<Unit>
+    ): Result<PaymentRequestItem>
+    suspend fun submitPaymentDetails(
+        paymentRequestId: String,
+        utrReference: String,
+        screenshotStoragePath: String?,
+        idToken: String
+    ): Result<PaymentRequestItem>
 }
 
 @Singleton
@@ -74,57 +86,129 @@ class HttpPaymentBackendClient internal constructor(
 
     override fun isBackendConfigured(): Boolean = validatedBaseUrl != null
 
-    override suspend fun createOrder(planId: String, idToken: String): Result<CreatedOrderResponse> =
+    override suspend fun getPaymentConfig(idToken: String): Result<UpiPaymentConfig> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val resolvedBaseUrl = validatedBaseUrl
-                    ?: throw BackendNotConfiguredException()
-                val body = buildJsonObject {
-                    put("planId", planId)
-                }.toString()
-                val resJson = postJson("$resolvedBaseUrl/api/payments/create-order", body, idToken)
-                CreatedOrderResponse(
-                    orderId = resJson.getValue("orderId").jsonPrimitive.content,
-                    amountPaise = resJson.getValue("amountPaise").jsonPrimitive.int,
-                    currency = resJson.getValue("currency").jsonPrimitive.content,
-                    keyId = resJson.getValue("keyId").jsonPrimitive.content
+                val base = validatedBaseUrl ?: throw BackendNotConfiguredException()
+                val json = requestJson("GET", "$base/api/payments/config", idToken)
+                val plans = json["plans"]?.jsonArray?.mapNotNull { el ->
+                    val obj = el.jsonObject
+                    MembershipPlan.fromId(obj["id"]?.jsonPrimitive?.contentOrNull)
+                }?.takeIf { it.isNotEmpty() } ?: MembershipPlan.entries
+                UpiPaymentConfig(
+                    activePaymentProvider = json["activePaymentProvider"]?.jsonPrimitive?.contentOrNull ?: "MANUAL_UPI",
+                    razorpayEnabled = json["razorpayEnabled"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    upiId = json["upiId"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    upiConfigured = json["upiConfigured"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    upiPayeeName = json["upiPayeeName"]?.jsonPrimitive?.contentOrNull ?: "FASTORDER PRO",
+                    paymentInstructions = json["paymentInstructions"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    storageConfigured = json["storageConfigured"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    supportWhatsappNumber = json["supportWhatsappNumber"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    plans = plans
                 )
             }
         }
 
-    override suspend fun verifyPayment(
-        orderId: String,
-        paymentId: String,
-        signature: String,
-        planId: String,
+    override suspend fun listPaymentRequests(idToken: String): Result<List<PaymentRequestItem>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val base = validatedBaseUrl ?: throw BackendNotConfiguredException()
+                val json = requestJson("GET", "$base/api/payments/requests", idToken)
+                json["requests"]?.jsonArray?.map { parsePaymentRequest(it.jsonObject) }.orEmpty()
+            }
+        }
+
+    override suspend fun createPaymentRequest(planId: String, idToken: String): Result<PaymentRequestItem> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val base = validatedBaseUrl ?: throw BackendNotConfiguredException()
+                val body = buildJsonObject {
+                    put("planId", planId)
+                }.toString()
+                val json = requestJson("POST", "$base/api/payments/requests", idToken, body)
+                parsePaymentRequest(json.getValue("paymentRequest").jsonObject)
+            }
+        }
+
+    override suspend fun uploadScreenshot(
+        paymentRequestId: String,
+        mimeType: String,
+        bytes: ByteArray,
         idToken: String
-    ): Result<Unit> = withContext(Dispatchers.IO) {
+    ): Result<PaymentRequestItem> = withContext(Dispatchers.IO) {
         runCatching {
-            val resolvedBaseUrl = validatedBaseUrl
-                ?: throw BackendNotConfiguredException()
-            val body = buildJsonObject {
-                put("orderId", orderId)
-                put("paymentId", paymentId)
-                put("signature", signature)
-                put("planId", planId)
-            }.toString()
-            postJson("$resolvedBaseUrl/api/payments/verify", body, idToken)
-            Unit
+            val base = validatedBaseUrl ?: throw BackendNotConfiguredException()
+            val json = requestBinary(
+                urlString = "$base/api/payments/requests/$paymentRequestId/screenshot",
+                mimeType = mimeType,
+                bytes = bytes,
+                idToken = idToken
+            )
+            parsePaymentRequest(json.getValue("paymentRequest").jsonObject)
         }
     }
 
-    private fun postJson(urlString: String, jsonBody: String, idToken: String): JsonObject {
+    override suspend fun submitPaymentDetails(
+        paymentRequestId: String,
+        utrReference: String,
+        screenshotStoragePath: String?,
+        idToken: String
+    ): Result<PaymentRequestItem> = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = validatedBaseUrl ?: throw BackendNotConfiguredException()
+            val body = buildJsonObject {
+                put("utrReference", utrReference)
+                if (!screenshotStoragePath.isNullOrBlank()) {
+                    put("screenshotStoragePath", screenshotStoragePath)
+                }
+            }.toString()
+            val json = requestJson("POST", "$base/api/payments/requests/$paymentRequestId/submit", idToken, body)
+            parsePaymentRequest(json.getValue("paymentRequest").jsonObject)
+        }
+    }
+
+    private fun parsePaymentRequest(obj: JsonObject): PaymentRequestItem {
+        return PaymentRequestItem(
+            paymentRequestId = obj.getValue("paymentRequestId").jsonPrimitive.content,
+            captainId = obj["captainId"]?.jsonPrimitive?.contentOrNull
+                ?: obj["captainUid"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            planId = obj.getValue("planId").jsonPrimitive.content,
+            planName = obj["planName"]?.jsonPrimitive?.contentOrNull ?: "Plan",
+            amountInr = obj["amountInr"]?.jsonPrimitive?.intOrNull
+                ?: ((obj["amountPaise"]?.jsonPrimitive?.intOrNull ?: 0) / 100),
+            amountPaise = obj["amountPaise"]?.jsonPrimitive?.intOrNull ?: 0,
+            paymentProvider = obj["paymentProvider"]?.jsonPrimitive?.contentOrNull ?: "MANUAL_UPI",
+            utrReference = obj["utrReference"]?.jsonPrimitive?.contentOrNull,
+            screenshotStoragePath = obj["screenshotStoragePath"]?.jsonPrimitive?.contentOrNull,
+            status = PaymentRequestStatus.fromString(obj["status"]?.jsonPrimitive?.contentOrNull),
+            createdAtMillis = obj["createdAtMillis"]?.jsonPrimitive?.longOrNull ?: 0L,
+            submittedAtMillis = obj["submittedAtMillis"]?.jsonPrimitive?.longOrNull,
+            reviewedAtMillis = obj["reviewedAtMillis"]?.jsonPrimitive?.longOrNull,
+            rejectionReason = obj["rejectionReason"]?.jsonPrimitive?.contentOrNull
+        )
+    }
+
+    private fun requestJson(
+        method: String,
+        urlString: String,
+        idToken: String,
+        jsonBody: String? = null
+    ): JsonObject {
         return try {
             val conn = connectionFactory(URL(urlString)).apply {
-                requestMethod = "POST"
-                connectTimeout = 10_000
-                readTimeout = 15_000
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json")
+                requestMethod = method
+                connectTimeout = 30_000
+                readTimeout = 45_000
                 setRequestProperty("Authorization", "Bearer $idToken")
+                if (jsonBody != null) {
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json")
+                }
             }
             try {
-                conn.outputStream.use { it.write(jsonBody.toByteArray(Charsets.UTF_8)) }
+                if (jsonBody != null) {
+                    conn.outputStream.use { it.write(jsonBody.toByteArray(Charsets.UTF_8)) }
+                }
                 val code = conn.responseCode
                 val stream = if (code in 200..299) conn.inputStream else conn.errorStream
                 val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
@@ -132,7 +216,7 @@ class HttpPaymentBackendClient internal constructor(
                     throw BackendUnavailableException()
                 }
                 if (code !in 200..299) {
-                    error("Backend error ($code): $text")
+                    error(extractApiError(code, text))
                 }
                 Json.parseToJsonElement(text.ifBlank { "{}" }).jsonObject
             } finally {
@@ -144,13 +228,68 @@ class HttpPaymentBackendClient internal constructor(
             throw BackendUnavailableException(cause = e)
         }
     }
+
+    private fun requestBinary(
+        urlString: String,
+        mimeType: String,
+        bytes: ByteArray,
+        idToken: String
+    ): JsonObject {
+        return try {
+            val conn = connectionFactory(URL(urlString)).apply {
+                requestMethod = "POST"
+                connectTimeout = 30_000
+                readTimeout = 45_000
+                doOutput = true
+                setRequestProperty("Authorization", "Bearer $idToken")
+                setRequestProperty("Content-Type", mimeType)
+            }
+            try {
+                conn.outputStream.use { it.write(bytes) }
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                if (code in 502..504) {
+                    throw BackendUnavailableException()
+                }
+                if (code !in 200..299) {
+                    error(extractApiError(code, text))
+                }
+                Json.parseToJsonElement(text.ifBlank { "{}" }).jsonObject
+            } finally {
+                conn.disconnect()
+            }
+        } catch (e: BackendUnavailableException) {
+            throw e
+        } catch (e: IOException) {
+            throw BackendUnavailableException(cause = e)
+        }
+    }
+
+    private fun extractApiError(code: Int, text: String): String {
+        val parsed = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull()
+        val msg = parsed?.get("message")?.jsonPrimitive?.contentOrNull
+        val err = parsed?.get("error")?.jsonPrimitive?.contentOrNull
+        return msg ?: err ?: "Backend error ($code)"
+    }
 }
 
 interface MembershipRepository {
     fun isBackendConfigured(): Boolean
     fun observePaymentHistory(): Flow<List<PaymentHistoryItem>>
-    suspend fun createOrder(plan: MembershipPlan): Result<CreatedOrderResponse>
-    suspend fun verifyPayment(orderId: String, paymentId: String, signature: String, plan: MembershipPlan): Result<Unit>
+    suspend fun getPaymentConfig(): Result<UpiPaymentConfig>
+    suspend fun listPaymentRequests(): Result<List<PaymentRequestItem>>
+    suspend fun createPaymentRequest(plan: MembershipPlan): Result<PaymentRequestItem>
+    suspend fun uploadScreenshot(
+        paymentRequestId: String,
+        mimeType: String,
+        bytes: ByteArray
+    ): Result<PaymentRequestItem>
+    suspend fun submitPaymentDetails(
+        paymentRequestId: String,
+        utrReference: String,
+        screenshotStoragePath: String?
+    ): Result<PaymentRequestItem>
 }
 
 @Singleton
@@ -192,21 +331,42 @@ class FirebaseMembershipRepository @Inject constructor(
         }
     }
 
-    override suspend fun createOrder(plan: MembershipPlan): Result<CreatedOrderResponse> = runCatching {
+    private suspend fun requireIdToken(): String {
         val user = firebaseAuth.currentUser ?: error("Not signed in.")
-        val token = user.getIdToken(false).await().token ?: error("Auth token unavailable.")
-        backendClient.createOrder(plan.id, token).getOrThrow()
+        return user.getIdToken(false).await().token ?: error("Auth token unavailable.")
     }
 
-    override suspend fun verifyPayment(
-        orderId: String,
-        paymentId: String,
-        signature: String,
-        plan: MembershipPlan
-    ): Result<Unit> = runCatching {
-        val user = firebaseAuth.currentUser ?: error("Not signed in.")
-        val token = user.getIdToken(false).await().token ?: error("Auth token unavailable.")
-        backendClient.verifyPayment(orderId, paymentId, signature, plan.id, token).getOrThrow()
+    override suspend fun getPaymentConfig(): Result<UpiPaymentConfig> = runCatching {
+        backendClient.getPaymentConfig(requireIdToken()).getOrThrow()
+    }
+
+    override suspend fun listPaymentRequests(): Result<List<PaymentRequestItem>> = runCatching {
+        backendClient.listPaymentRequests(requireIdToken()).getOrThrow()
+    }
+
+    override suspend fun createPaymentRequest(plan: MembershipPlan): Result<PaymentRequestItem> = runCatching {
+        backendClient.createPaymentRequest(plan.id, requireIdToken()).getOrThrow()
+    }
+
+    override suspend fun uploadScreenshot(
+        paymentRequestId: String,
+        mimeType: String,
+        bytes: ByteArray
+    ): Result<PaymentRequestItem> = runCatching {
+        backendClient.uploadScreenshot(paymentRequestId, mimeType, bytes, requireIdToken()).getOrThrow()
+    }
+
+    override suspend fun submitPaymentDetails(
+        paymentRequestId: String,
+        utrReference: String,
+        screenshotStoragePath: String?
+    ): Result<PaymentRequestItem> = runCatching {
+        backendClient.submitPaymentDetails(
+            paymentRequestId = paymentRequestId,
+            utrReference = utrReference,
+            screenshotStoragePath = screenshotStoragePath,
+            idToken = requireIdToken()
+        ).getOrThrow()
     }
 }
 

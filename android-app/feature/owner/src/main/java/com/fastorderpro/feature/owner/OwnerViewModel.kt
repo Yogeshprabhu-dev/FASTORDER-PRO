@@ -12,11 +12,12 @@ import javax.inject.Inject
 
 enum class OwnerTab(val label: String) {
     OVERVIEW("Overview"),
-    CAPTAINS("Captains"),
     PAYMENTS("Payments"),
-    PLANS("Plans"),
+    CAPTAINS("Captains"),
+    MEMBERSHIPS("Memberships"),
     SUPPORT("Support"),
-    AUDIT("Audit")
+    AUDIT("Audit Logs"),
+    SETTINGS("Settings")
 }
 
 data class OwnerConsoleUiState(
@@ -25,6 +26,9 @@ data class OwnerConsoleUiState(
     val stats: OwnerDashboardStats = OwnerDashboardStats(),
     val captains: List<OwnerCaptainItem> = emptyList(),
     val payments: List<OwnerPaymentItem> = emptyList(),
+    val paymentRequests: List<OwnerPaymentRequestItem> = emptyList(),
+    val previewScreenshotRequestId: String? = null,
+    val previewScreenshotBytes: ByteArray? = null,
     val supportTickets: List<OwnerSupportTicket> = emptyList(),
     val faqs: List<OwnerFaqItem> = emptyList(),
     val auditLogs: List<AuditLogItem> = emptyList(),
@@ -111,8 +115,11 @@ class OwnerViewModel @Inject constructor(
                     _uiState.update { it.copy(stats = s) }
                 }
                 OwnerTab.CAPTAINS -> searchCaptains("")
-                OwnerTab.PAYMENTS -> searchPayments("", "")
-                OwnerTab.PLANS -> Unit
+                OwnerTab.PAYMENTS -> {
+                    searchPaymentRequests("", "SUBMITTED")
+                    searchPayments("", "")
+                }
+                OwnerTab.MEMBERSHIPS -> searchCaptains("")
                 OwnerTab.SUPPORT -> {
                     backendClient.listSupportTickets(token).onSuccess { list ->
                         _uiState.update { it.copy(supportTickets = list) }
@@ -123,6 +130,9 @@ class OwnerViewModel @Inject constructor(
                 }
                 OwnerTab.AUDIT -> backendClient.listAuditLogs(token).onSuccess { logs ->
                     _uiState.update { it.copy(auditLogs = logs) }
+                }
+                OwnerTab.SETTINGS -> backendClient.verifyOwner(token).onSuccess { s ->
+                    _uiState.update { it.copy(stats = s) }
                 }
             }
         }
@@ -207,6 +217,72 @@ class OwnerViewModel @Inject constructor(
             }
             backendClient.savePlan(token, planId, name, priceInr, durationHours, enabled, promotional, reason).fold(
                 onSuccess = { _uiState.update { it.copy(message = "Plan '$name' saved.") } },
+                onFailure = { err -> _uiState.update { it.copy(message = err.message) } }
+            )
+        }
+    }
+
+    fun searchPaymentRequests(query: String, status: String) {
+        if (_uiState.value.session !is OwnerSessionState.Authorized) return
+        viewModelScope.launch {
+            val token = authProvider.currentIdToken().getOrNull()?.idToken ?: return@launch
+            backendClient.listPaymentRequests(token, query, status).fold(
+                onSuccess = { list -> _uiState.update { it.copy(paymentRequests = list) } },
+                onFailure = { err -> _uiState.update { it.copy(message = err.message) } }
+            )
+        }
+    }
+
+    fun viewPaymentScreenshot(paymentRequestId: String) {
+        if (_uiState.value.session !is OwnerSessionState.Authorized) return
+        viewModelScope.launch {
+            val token = authProvider.currentIdToken().getOrNull()?.idToken ?: return@launch
+            backendClient.fetchPaymentScreenshot(token, paymentRequestId).fold(
+                onSuccess = { bytes ->
+                    _uiState.update {
+                        it.copy(
+                            previewScreenshotRequestId = paymentRequestId,
+                            previewScreenshotBytes = bytes
+                        )
+                    }
+                },
+                onFailure = { err -> _uiState.update { it.copy(message = err.message ?: "Failed to load screenshot.") } }
+            )
+        }
+    }
+
+    fun dismissScreenshotPreview() {
+        _uiState.update { it.copy(previewScreenshotRequestId = null, previewScreenshotBytes = null) }
+    }
+
+    fun approvePaymentRequest(paymentRequestId: String, note: String = "") {
+        if (_uiState.value.session !is OwnerSessionState.Authorized) return
+        viewModelScope.launch {
+            val token = authProvider.currentIdToken(forceRefresh = true).getOrNull()?.idToken ?: return@launch
+            backendClient.approvePaymentRequest(token, paymentRequestId, note).fold(
+                onSuccess = {
+                    _uiState.update { it.copy(message = "Payment $paymentRequestId approved and membership activated.") }
+                    searchPaymentRequests("", "")
+                    searchPayments("", "")
+                },
+                onFailure = { err -> _uiState.update { it.copy(message = err.message) } }
+            )
+        }
+    }
+
+    fun rejectPaymentRequest(paymentRequestId: String, reason: String) {
+        if (_uiState.value.session !is OwnerSessionState.Authorized) return
+        if (reason.isBlank()) {
+            _uiState.update { it.copy(message = "Rejection reason is required.") }
+            return
+        }
+        viewModelScope.launch {
+            val token = authProvider.currentIdToken(forceRefresh = true).getOrNull()?.idToken ?: return@launch
+            backendClient.rejectPaymentRequest(token, paymentRequestId, reason).fold(
+                onSuccess = {
+                    _uiState.update { it.copy(message = "Payment $paymentRequestId rejected.") }
+                    searchPaymentRequests("", "")
+                },
                 onFailure = { err -> _uiState.update { it.copy(message = err.message) } }
             )
         }

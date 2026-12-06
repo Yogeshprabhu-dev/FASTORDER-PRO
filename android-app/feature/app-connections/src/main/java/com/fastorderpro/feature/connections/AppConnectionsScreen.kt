@@ -2,26 +2,28 @@ package com.fastorderpro.feature.connections
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -31,14 +33,20 @@ import com.fastorderpro.core.common.AcceptanceState
 import com.fastorderpro.core.common.DriverPlatform
 import com.fastorderpro.core.designsystem.component.BadgeTone
 import com.fastorderpro.core.designsystem.component.FastOrderCard
+import com.fastorderpro.core.designsystem.component.FastOrderElevatedCard
+import com.fastorderpro.core.designsystem.component.FastOrderErrorBanner
+import com.fastorderpro.core.designsystem.component.FastOrderScreenHeader
+import com.fastorderpro.core.designsystem.component.FastOrderSecondaryButton
+import com.fastorderpro.core.designsystem.component.FastOrderSectionHeader
 import com.fastorderpro.core.designsystem.component.StatusBadge
 import com.fastorderpro.core.designsystem.theme.FastOrderColors
+import com.fastorderpro.core.designsystem.theme.FastOrderSpacing
 import com.fastorderpro.engine.acceptance.CompatibilityStatus
 import com.fastorderpro.engine.acceptance.PlatformConnectionConfig
 
 @Composable
 fun AppConnectionsRoute(
-    onBack: () -> Unit,
+    onBack: (() -> Unit)? = null,
     viewModel: AppConnectionsViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -65,10 +73,11 @@ fun AppConnectionsRoute(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AppConnectionsScreen(
     state: AppConnectionsUiState,
-    onBack: () -> Unit,
+    onBack: (() -> Unit)?,
     onToggleMaster: (Boolean) -> Unit,
     onToggleMonitoring: (DriverPlatform, Boolean) -> Unit,
     onToggleAutoAccept: (DriverPlatform, Boolean) -> Unit,
@@ -76,44 +85,45 @@ fun AppConnectionsScreen(
     onRunSafeTest: (DriverPlatform) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val permissionsReady = state.permissions.accessibilityEnabled &&
+        state.permissions.notificationListenerEnabled
+
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        contentPadding = PaddingValues(FastOrderSpacing.md),
+        verticalArrangement = Arrangement.spacedBy(FastOrderSpacing.sm)
     ) {
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Platform Connections", style = MaterialTheme.typography.headlineSmall)
-                TextButton(onClick = onBack) {
-                    Text("Back", color = FastOrderColors.TextSecondary)
-                }
-            }
+            FastOrderScreenHeader(
+                title = "App Connections",
+                subtitle = "Supported Indian driver platforms & safety gates",
+                onBack = onBack
+            )
         }
 
         if (state.notice != null) {
             item {
-                FastOrderCard {
-                    Text(state.notice, color = FastOrderColors.Warning, style = MaterialTheme.typography.bodyMedium)
-                }
+                FastOrderErrorBanner(message = state.notice)
             }
         }
 
         item {
-            FastOrderCard {
+            FastOrderElevatedCard {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Master Auto Acceptor", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            text = "Requires permissions, healthy services, and device-verified platform compatibility.",
-                            style = MaterialTheme.typography.bodyMedium
+                            text = "Master Auto Acceptor",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = FastOrderColors.TextMain
+                        )
+                        Text(
+                            text = "Requires permissions, healthy services, and device-verified compatibility.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = FastOrderColors.TextSecondary
                         )
                     }
                     Switch(
@@ -125,6 +135,11 @@ fun AppConnectionsScreen(
                         )
                     )
                 }
+                Spacer(modifier = Modifier.height(FastOrderSpacing.xs))
+                StatusBadge(
+                    text = if (permissionsReady) "Permissions Ready" else "Permissions Required",
+                    tone = if (permissionsReady) BadgeTone.SUCCESS else BadgeTone.WARNING
+                )
             }
         }
 
@@ -140,8 +155,16 @@ fun AppConnectionsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(profile.platform.displayName, style = MaterialTheme.typography.titleMedium)
-                        Text("Package: ${profile.packageId}", style = MaterialTheme.typography.labelMedium)
+                        Text(
+                            text = profile.platform.displayName,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = FastOrderColors.TextMain
+                        )
+                        Text(
+                            text = profile.packageId,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = FastOrderColors.TextMuted
+                        )
                     }
                     StatusBadge(
                         text = if (installed) "INSTALLED" else "NOT INSTALLED",
@@ -149,17 +172,32 @@ fun AppConnectionsScreen(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(6.dp))
-                StatusBadge(
-                    text = profile.compatibilityStatus.name,
-                    tone = when (profile.compatibilityStatus) {
-                        CompatibilityStatus.VERIFIED_SUPPORTED -> BadgeTone.SUCCESS
-                        CompatibilityStatus.OBSERVATION_READY_PENDING_DEVICE_TEST,
-                        CompatibilityStatus.MANUAL_FALLBACK_ONLY -> BadgeTone.WARNING
-                        CompatibilityStatus.UNSUPPORTED -> BadgeTone.ERROR
-                    }
-                )
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(FastOrderSpacing.xs))
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(FastOrderSpacing.xs),
+                    verticalArrangement = Arrangement.spacedBy(FastOrderSpacing.xs)
+                ) {
+                    StatusBadge(
+                        text = profile.compatibilityStatus.name,
+                        tone = when (profile.compatibilityStatus) {
+                            CompatibilityStatus.VERIFIED_SUPPORTED -> BadgeTone.SUCCESS
+                            CompatibilityStatus.OBSERVATION_READY_PENDING_DEVICE_TEST,
+                            CompatibilityStatus.MANUAL_FALLBACK_ONLY -> BadgeTone.WARNING
+                            CompatibilityStatus.UNSUPPORTED -> BadgeTone.ERROR
+                        }
+                    )
+                    StatusBadge(
+                        text = if (conn.monitoringEnabled) "Monitoring ON" else "Monitoring OFF",
+                        tone = if (conn.monitoringEnabled) BadgeTone.SUCCESS else BadgeTone.NEUTRAL
+                    )
+                    StatusBadge(
+                        text = "Manual Assist Available",
+                        tone = BadgeTone.TEAL
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(FastOrderSpacing.xs))
                 Text(
                     text = "Supported: ${profile.supportedCapabilities.joinToString { it.name }}",
                     style = MaterialTheme.typography.labelMedium,
@@ -172,10 +210,14 @@ fun AppConnectionsScreen(
                         color = FastOrderColors.Warning
                     )
                 }
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(profile.notes, style = MaterialTheme.typography.bodyMedium)
+                Spacer(modifier = Modifier.height(FastOrderSpacing.xxs))
+                Text(
+                    text = profile.notes,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = FastOrderColors.TextSecondary
+                )
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(FastOrderSpacing.sm))
                 SwitchRow("Monitoring Enabled", conn.monitoringEnabled) {
                     onToggleMonitoring(profile.platform, it)
                 }
@@ -186,19 +228,18 @@ fun AppConnectionsScreen(
                     onToggleFastAccept(profile.platform, it)
                 }
 
-                Spacer(modifier = Modifier.height(8.dp))
-                OutlinedButton(
+                Spacer(modifier = Modifier.height(FastOrderSpacing.xs))
+                FastOrderSecondaryButton(
+                    text = "Run Safe Evaluation",
                     onClick = { onRunSafeTest(profile.platform) },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Simulate Safe Evaluation", color = FastOrderColors.PrimaryTeal)
-                }
+                    icon = Icons.Rounded.PlayArrow
+                )
             }
         }
 
         if (state.acceptanceRecords.isNotEmpty()) {
             item {
-                Text("Acceptance Verification Log", style = MaterialTheme.typography.titleMedium)
+                FastOrderSectionHeader(title = "Acceptance Verification Log")
             }
             items(state.acceptanceRecords, key = { it.eventId }) { rec ->
                 FastOrderCard {
@@ -207,7 +248,11 @@ fun AppConnectionsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(rec.platform.displayName, style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            text = rec.platform.displayName,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = FastOrderColors.TextMain
+                        )
                         StatusBadge(
                             text = rec.state.name,
                             tone = when (rec.state) {
@@ -219,8 +264,12 @@ fun AppConnectionsScreen(
                             }
                         )
                     }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(rec.reason, style = MaterialTheme.typography.bodyMedium)
+                    Spacer(modifier = Modifier.height(FastOrderSpacing.xxs))
+                    Text(
+                        text = rec.reason,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = FastOrderColors.TextSecondary
+                    )
                 }
             }
         }
@@ -230,11 +279,13 @@ fun AppConnectionsScreen(
 @Composable
 private fun SwitchRow(label: String, checked: Boolean, onChanged: (Boolean) -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = FastOrderSpacing.minTouchTarget),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, style = MaterialTheme.typography.bodyLarge)
+        Text(label, style = MaterialTheme.typography.bodyLarge, color = FastOrderColors.TextMain)
         Switch(
             checked = checked,
             onCheckedChange = onChanged,

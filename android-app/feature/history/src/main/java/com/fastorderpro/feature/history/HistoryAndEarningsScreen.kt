@@ -39,6 +39,7 @@ import com.fastorderpro.core.common.DriverPlatform
 import com.fastorderpro.core.database.local.OrderHistoryEntity
 import com.fastorderpro.core.designsystem.component.BadgeTone
 import com.fastorderpro.core.designsystem.component.FastOrderCard
+import com.fastorderpro.core.designsystem.component.FastOrderScreenHeader
 import com.fastorderpro.core.designsystem.component.StatusBadge
 import com.fastorderpro.core.designsystem.theme.FastOrderColors
 import java.text.SimpleDateFormat
@@ -97,16 +98,16 @@ fun HistoryAndEarningsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("History & Earnings", style = MaterialTheme.typography.headlineSmall)
-                TextButton(onClick = onSyncNow) {
-                    Text("Sync", color = FastOrderColors.PrimaryTeal)
+            FastOrderScreenHeader(
+                title = "Earnings & History",
+                subtitle = "Verified earnings & order verification log",
+                trailingAction = {
+                    TextButton(onClick = onSyncNow) {
+                        Text("Sync", color = FastOrderColors.PrimaryTeal)
+                    }
                 }
-            }
+            )
+            Spacer(modifier = Modifier.height(4.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 HistorySectionTab.entries.forEach { tab ->
                     FilterChip(

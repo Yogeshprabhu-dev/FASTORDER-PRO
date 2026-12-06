@@ -89,6 +89,22 @@ class OwnerAuthorizationTest {
             if (isOwnerToken(idToken)) Result.success(payments)
             else Result.failure(IllegalStateException("403"))
 
+        override suspend fun listPaymentRequests(idToken: String, query: String, status: String) =
+            if (isOwnerToken(idToken)) Result.success(emptyList<OwnerPaymentRequestItem>())
+            else Result.failure(IllegalStateException("403"))
+
+        override suspend fun fetchPaymentScreenshot(idToken: String, paymentRequestId: String) =
+            if (isOwnerToken(idToken)) Result.success(byteArrayOf(1, 2, 3))
+            else Result.failure(IllegalStateException("403"))
+
+        override suspend fun approvePaymentRequest(idToken: String, paymentRequestId: String, note: String) =
+            if (isOwnerToken(idToken)) Result.success(Unit)
+            else Result.failure(IllegalStateException("403"))
+
+        override suspend fun rejectPaymentRequest(idToken: String, paymentRequestId: String, reason: String) =
+            if (isOwnerToken(idToken)) Result.success(Unit)
+            else Result.failure(IllegalStateException("403"))
+
         override suspend fun listSupportTickets(idToken: String, query: String, status: String, category: String) =
             Result.success(emptyList<OwnerSupportTicket>())
         override suspend fun replySupportTicket(idToken: String, ticketId: String, reply: String, status: String, privateNote: String) = Result.success(Unit)

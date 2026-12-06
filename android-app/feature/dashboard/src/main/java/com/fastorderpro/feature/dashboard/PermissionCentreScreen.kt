@@ -35,6 +35,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fastorderpro.core.designsystem.component.BadgeTone
 import com.fastorderpro.core.designsystem.component.FastOrderCard
+import com.fastorderpro.core.designsystem.component.FastOrderScreenHeader
 import com.fastorderpro.core.designsystem.component.StatusBadge
 import com.fastorderpro.core.designsystem.theme.FastOrderColors
 import com.fastorderpro.core.permissions.SettingsIntentFactory
@@ -112,21 +113,16 @@ fun PermissionCentreScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Permission Centre", style = MaterialTheme.typography.headlineSmall)
-                Row {
+            FastOrderScreenHeader(
+                title = "Permission Centre",
+                subtitle = "Required system access for live order detection",
+                onBack = onBack,
+                trailingAction = {
                     TextButton(onClick = onRefresh) {
                         Text("Refresh", color = FastOrderColors.PrimaryTeal)
                     }
-                    TextButton(onClick = onBack) {
-                        Text("Back", color = FastOrderColors.TextSecondary)
-                    }
                 }
-            }
+            )
         }
 
         if (state.statusMessage != null) {

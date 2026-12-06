@@ -14,17 +14,24 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.launchIn
-import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+
+private val UTR_CLIENT_REGEX = Regex("^[A-Za-z0-9]{6,36}$")
 
 data class MembershipUiState(
     val profile: CaptainProfile? = null,
     val effectiveStatus: MembershipStatus = MembershipStatus.NONE,
     val remainingDuration: String = "Not activated",
     val paymentHistory: List<PaymentHistoryItem> = emptyList(),
+    val paymentConfig: UpiPaymentConfig = UpiPaymentConfig(),
+    val paymentRequests: List<PaymentRequestItem> = emptyList(),
+    val requestsErrorMessage: String? = null,
+    val activeRequest: PaymentRequestItem? = null,
+    val utrInput: String = "",
+    val isUploadingScreenshot: Boolean = false,
     val isProcessing: Boolean = false,
     val statusMessage: String? = null,
     val isBackendConfigured: Boolean = false,
@@ -32,22 +39,30 @@ data class MembershipUiState(
     val backendUnavailableMessage: String? = null
 )
 
+private data class ManualUpiFlowState(
+    val config: UpiPaymentConfig = UpiPaymentConfig(),
+    val requests: List<PaymentRequestItem> = emptyList(),
+    val requestsErrorMessage: String? = null,
+    val activeRequest: PaymentRequestItem? = null,
+    val utrInput: String = "",
+    val isUploadingScreenshot: Boolean = false,
+    val isProcessing: Boolean = false,
+    val statusMessage: String? = null
+)
+
 @HiltViewModel
 class MembershipViewModel @Inject constructor(
     private val sessionProvider: MembershipSessionProvider,
     private val profileRepository: CaptainProfileRepository,
-    private val membershipRepository: MembershipRepository,
-    private val checkoutBus: RazorpayCheckoutBus
+    private val membershipRepository: MembershipRepository
 ) : ViewModel() {
 
     private val backendConfigured: Boolean = membershipRepository.isBackendConfigured()
-    private val _isProcessing = MutableStateFlow(false)
-    private val _statusMessage = MutableStateFlow<String?>(null)
+    private val _manualState = MutableStateFlow(ManualUpiFlowState())
     private val _isBackendAvailable = MutableStateFlow(backendConfigured)
     private val _backendUnavailableMessage = MutableStateFlow<String?>(
         if (backendConfigured) null else BackendUrlValidator.PAYMENT_SERVICE_NOT_CONFIGURED_MESSAGE
     )
-    private var pendingPlan: MembershipPlan? = null
 
     private val profileStateFlow = sessionProvider.currentSession()?.uid?.let { uid ->
         profileRepository.observeProfileState(uid)
@@ -65,10 +80,9 @@ class MembershipViewModel @Inject constructor(
         profileStateFlow,
         membershipRepository.observePaymentHistory()
             .catch { emit(emptyList()) },
-        _isProcessing,
-        _statusMessage,
+        _manualState,
         backendStateFlow
-    ) { profileState, payments, processing, message, backendState ->
+    ) { profileState, payments, manual, backendState ->
         val (backendAvailable, unavailableMessage) = backendState
         val profile = (profileState as? ProfileLoadState.Loaded)?.profile
         val loadError = when (profileState) {
@@ -86,8 +100,14 @@ class MembershipViewModel @Inject constructor(
                 MembershipEvaluator.formatRemainingDuration(profile?.membershipExpiryEpochMillis)
             },
             paymentHistory = payments,
-            isProcessing = processing,
-            statusMessage = message ?: loadError,
+            paymentConfig = manual.config,
+            paymentRequests = manual.requests,
+            requestsErrorMessage = manual.requestsErrorMessage,
+            activeRequest = manual.activeRequest,
+            utrInput = manual.utrInput,
+            isUploadingScreenshot = manual.isUploadingScreenshot,
+            isProcessing = manual.isProcessing,
+            statusMessage = manual.statusMessage ?: loadError,
             isBackendConfigured = backendConfigured,
             isBackendAvailable = backendAvailable,
             backendUnavailableMessage = unavailableMessage
@@ -107,21 +127,9 @@ class MembershipViewModel @Inject constructor(
     )
 
     init {
-        checkoutBus.callbacks
-            .onEach { callback ->
-                when (callback) {
-                    is RazorpayCallbackEvent.Success -> verifyServerSide(
-                        orderId = callback.orderId,
-                        paymentId = callback.paymentId,
-                        signature = callback.signature
-                    )
-                    is RazorpayCallbackEvent.Error -> {
-                        _isProcessing.value = false
-                        _statusMessage.value = "Payment cancelled or failed: ${callback.message}"
-                    }
-                }
-            }
-            .launchIn(viewModelScope)
+        if (backendConfigured) {
+            refreshBackendData()
+        }
     }
 
     fun retryBackendAvailability() {
@@ -132,7 +140,58 @@ class MembershipViewModel @Inject constructor(
         }
         _isBackendAvailable.value = true
         _backendUnavailableMessage.value = null
-        _statusMessage.value = null
+        _manualState.update { it.copy(statusMessage = null) }
+        refreshBackendData()
+    }
+
+    fun refreshBackendData() {
+        if (!backendConfigured) return
+        viewModelScope.launch {
+            membershipRepository.getPaymentConfig().fold(
+                onSuccess = { cfg ->
+                    _manualState.update { it.copy(config = cfg) }
+                    if (cfg.upiConfigured) {
+                        _isBackendAvailable.value = true
+                        _backendUnavailableMessage.value = null
+                    } else {
+                        _isBackendAvailable.value = false
+                        _backendUnavailableMessage.value =
+                            "Manual UPI is not configured on the payment service yet. Please try again later."
+                    }
+                },
+                onFailure = ::handleBackendFailure
+            )
+            loadPaymentRequests()
+        }
+    }
+
+    fun retryPaymentRequests() {
+        if (!backendConfigured) return
+        viewModelScope.launch {
+            loadPaymentRequests()
+        }
+    }
+
+    private suspend fun loadPaymentRequests() {
+        membershipRepository.listPaymentRequests().fold(
+            onSuccess = { requests ->
+                _manualState.update { state ->
+                    val updatedActive = state.activeRequest?.let { active ->
+                        requests.firstOrNull { it.paymentRequestId == active.paymentRequestId } ?: active
+                    }
+                    state.copy(
+                        requests = requests,
+                        requestsErrorMessage = null,
+                        activeRequest = updatedActive
+                    )
+                }
+            },
+            onFailure = { err ->
+                _manualState.update {
+                    it.copy(requestsErrorMessage = err.message ?: "Unable to load payment request history.")
+                }
+            }
+        )
     }
 
     fun startManualPurchase(plan: MembershipPlan) {
@@ -141,66 +200,139 @@ class MembershipViewModel @Inject constructor(
             _backendUnavailableMessage.value = BackendUrlValidator.PAYMENT_SERVICE_NOT_CONFIGURED_MESSAGE
             return
         }
-        if (!_isBackendAvailable.value) {
-            return
-        }
+        if (!_isBackendAvailable.value) return
+
         viewModelScope.launch {
-            _isProcessing.value = true
-            _statusMessage.value = null
-            pendingPlan = plan
-            membershipRepository.createOrder(plan).fold(
-                onSuccess = { order ->
-                    _isProcessing.value = false
+            _manualState.update { it.copy(isProcessing = true, statusMessage = null) }
+            membershipRepository.createPaymentRequest(plan).fold(
+                onSuccess = { created ->
                     _isBackendAvailable.value = true
                     _backendUnavailableMessage.value = null
-                    checkoutBus.requestLaunch(
-                        RazorpayLaunchRequest(
-                            orderId = order.orderId,
-                            amountPaise = order.amountPaise,
-                            currency = order.currency,
-                            keyId = order.keyId,
-                            plan = plan,
-                            email = sessionProvider.currentSession()?.email.orEmpty()
+                    _manualState.update { state ->
+                        state.copy(
+                            isProcessing = false,
+                            activeRequest = created,
+                            utrInput = "",
+                            requests = listOf(created) + state.requests.filterNot {
+                                it.paymentRequestId == created.paymentRequestId
+                            },
+                            statusMessage = "Payment request ${created.paymentRequestId} created. Complete UPI payment and enter UTR."
                         )
-                    )
+                    }
                 },
                 onFailure = { err ->
-                    _isProcessing.value = false
-                    when (err) {
-                        is BackendNotConfiguredException -> {
-                            _isBackendAvailable.value = false
-                            _backendUnavailableMessage.value =
-                                BackendUrlValidator.PAYMENT_SERVICE_NOT_CONFIGURED_MESSAGE
-                        }
-                        is BackendUnavailableException -> {
-                            _isBackendAvailable.value = false
-                            _backendUnavailableMessage.value =
-                                err.message ?: BackendUrlValidator.PAYMENT_SERVICE_UNAVAILABLE_MESSAGE
-                        }
-                        else -> {
-                            _statusMessage.value = err.message ?: "Unable to create Razorpay order."
-                        }
-                    }
+                    _manualState.update { it.copy(isProcessing = false) }
+                    handleBackendFailure(err)
                 }
             )
         }
     }
 
-    private fun verifyServerSide(orderId: String, paymentId: String, signature: String) {
-        val plan = pendingPlan ?: return
+    fun onUtrChanged(value: String) {
+        _manualState.update { it.copy(utrInput = value) }
+    }
+
+    fun attachScreenshot(mimeType: String, bytes: ByteArray) {
+        val active = _manualState.value.activeRequest ?: return
+        if (bytes.isEmpty()) {
+            _manualState.update { it.copy(statusMessage = "Selected screenshot is empty.") }
+            return
+        }
+        if (bytes.size > 5 * 1024 * 1024) {
+            _manualState.update { it.copy(statusMessage = "Screenshot must be 5 MB or smaller.") }
+            return
+        }
         viewModelScope.launch {
-            _isProcessing.value = true
-            _statusMessage.value = "Verifying payment signature with server..."
-            membershipRepository.verifyPayment(orderId, paymentId, signature, plan).fold(
-                onSuccess = {
-                    _isProcessing.value = false
-                    _statusMessage.value = "Membership verified and activated (${plan.title})."
+            _manualState.update { it.copy(isUploadingScreenshot = true, statusMessage = null) }
+            membershipRepository.uploadScreenshot(active.paymentRequestId, mimeType, bytes).fold(
+                onSuccess = { updated ->
+                    _manualState.update { state ->
+                        state.copy(
+                            isUploadingScreenshot = false,
+                            activeRequest = updated,
+                            requests = state.requests.map {
+                                if (it.paymentRequestId == updated.paymentRequestId) updated else it
+                            },
+                            statusMessage = "Payment screenshot uploaded privately."
+                        )
+                    }
                 },
                 onFailure = { err ->
-                    _isProcessing.value = false
-                    _statusMessage.value = "Server verification failed: ${err.message}"
+                    _manualState.update { it.copy(isUploadingScreenshot = false) }
+                    handleBackendFailure(err)
                 }
             )
+        }
+    }
+
+    fun submitUpiPayment() {
+        val active = _manualState.value.activeRequest ?: return
+        val normalizedUtr = _manualState.value.utrInput.trim().replace(" ", "").uppercase()
+        if (!UTR_CLIENT_REGEX.matches(normalizedUtr)) {
+            _manualState.update {
+                it.copy(statusMessage = "Enter a valid alphanumeric UPI/UTR reference (6–36 characters).")
+            }
+            return
+        }
+
+        viewModelScope.launch {
+            _manualState.update { it.copy(isProcessing = true, statusMessage = null) }
+            membershipRepository.submitPaymentDetails(
+                paymentRequestId = active.paymentRequestId,
+                utrReference = normalizedUtr,
+                screenshotStoragePath = active.screenshotStoragePath
+            ).fold(
+                onSuccess = { updated ->
+                    _manualState.update { state ->
+                        state.copy(
+                            isProcessing = false,
+                            activeRequest = updated,
+                            utrInput = normalizedUtr,
+                            requests = state.requests.map {
+                                if (it.paymentRequestId == updated.paymentRequestId) updated else it
+                            },
+                            statusMessage = "PAYMENT_PENDING_VERIFICATION: Your payment details are submitted for admin review."
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _manualState.update { it.copy(isProcessing = false) }
+                    handleBackendFailure(err)
+                }
+            )
+        }
+    }
+
+    fun selectExistingRequest(item: PaymentRequestItem) {
+        _manualState.update {
+            it.copy(
+                activeRequest = item,
+                utrInput = item.utrReference.orEmpty(),
+                statusMessage = null
+            )
+        }
+    }
+
+    fun clearActiveRequest() {
+        _manualState.update { it.copy(activeRequest = null, utrInput = "", statusMessage = null) }
+    }
+
+    private fun handleBackendFailure(err: Throwable) {
+        when (err) {
+            is BackendNotConfiguredException -> {
+                _isBackendAvailable.value = false
+                _backendUnavailableMessage.value = BackendUrlValidator.PAYMENT_SERVICE_NOT_CONFIGURED_MESSAGE
+            }
+            is BackendUnavailableException -> {
+                _isBackendAvailable.value = false
+                _backendUnavailableMessage.value =
+                    err.message ?: BackendUrlValidator.PAYMENT_SERVICE_UNAVAILABLE_MESSAGE
+            }
+            else -> {
+                _manualState.update {
+                    it.copy(statusMessage = err.message ?: "Unable to complete payment request.")
+                }
+            }
         }
     }
 }

@@ -7,29 +7,41 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fastorderpro.core.designsystem.component.FastOrderBrandMark
 import com.fastorderpro.core.designsystem.component.FastOrderCard
+import com.fastorderpro.core.designsystem.component.FastOrderErrorBanner
+import com.fastorderpro.core.designsystem.component.FastOrderPrimaryButton
+import com.fastorderpro.core.designsystem.component.FastOrderTextField
 import com.fastorderpro.core.designsystem.theme.FastOrderColors
+import com.fastorderpro.core.designsystem.theme.FastOrderSpacing
 
 @Composable
 fun AuthRoute(
@@ -60,15 +72,19 @@ fun AuthScreen(
     onSubmit: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var passwordVisible by remember { mutableStateOf(false) }
+
     Column(
         modifier = modifier
             .fillMaxSize()
+            .systemBarsPadding()
+            .imePadding()
             .verticalScroll(rememberScrollState())
-            .padding(20.dp),
+            .padding(FastOrderSpacing.lg),
         verticalArrangement = Arrangement.Center
     ) {
-        FastOrderBrandMark()
-        Spacer(modifier = Modifier.height(20.dp))
+        FastOrderBrandMark(subtitle = "Professional Driver Productivity")
+        Spacer(modifier = Modifier.height(FastOrderSpacing.lg))
 
         FastOrderCard {
             Text(
@@ -77,136 +93,136 @@ fun AuthScreen(
                     AuthMode.REGISTER -> "Create Captain Account"
                     AuthMode.FORGOT_PASSWORD -> "Reset Password"
                 },
-                style = MaterialTheme.typography.headlineSmall
+                style = MaterialTheme.typography.headlineSmall,
+                color = FastOrderColors.TextMain
             )
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(FastOrderSpacing.xxs))
             Text(
                 text = when (state.mode) {
                     AuthMode.LOGIN -> "Sign in with your registered email and password."
                     AuthMode.REGISTER -> "Register with email and password to manage your captain profile."
                     AuthMode.FORGOT_PASSWORD -> "Enter your registered email to receive a password reset link."
                 },
-                style = MaterialTheme.typography.bodyMedium
+                style = MaterialTheme.typography.bodyMedium,
+                color = FastOrderColors.TextSecondary
             )
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(FastOrderSpacing.md))
 
             if (state.mode == AuthMode.REGISTER) {
-                OutlinedTextField(
+                FastOrderTextField(
                     value = state.displayName,
                     onValueChange = onDisplayNameChange,
-                    label = { Text("Full Name") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    label = "Full Name",
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next)
                 )
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(FastOrderSpacing.sm))
             }
 
-            OutlinedTextField(
+            FastOrderTextField(
                 value = state.email,
                 onValueChange = onEmailChange,
-                label = { Text("Email Address") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                modifier = Modifier.fillMaxWidth()
+                label = "Email Address",
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Email,
+                    imeAction = if (state.mode == AuthMode.FORGOT_PASSWORD) ImeAction.Done else ImeAction.Next
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = { if (state.mode == AuthMode.FORGOT_PASSWORD) onSubmit() }
+                )
             )
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(FastOrderSpacing.sm))
 
             if (state.mode != AuthMode.FORGOT_PASSWORD) {
-                OutlinedTextField(
+                FastOrderTextField(
                     value = state.password,
                     onValueChange = onPasswordChange,
-                    label = { Text("Password") },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                    modifier = Modifier.fillMaxWidth()
+                    label = "Password",
+                    visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        imeAction = if (state.mode == AuthMode.REGISTER) ImeAction.Next else ImeAction.Done
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = { if (state.mode == AuthMode.LOGIN) onSubmit() }
+                    ),
+                    trailingIcon = {
+                        IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                            Icon(
+                                imageVector = if (passwordVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = if (passwordVisible) "Hide password" else "Show password",
+                                tint = FastOrderColors.TextSecondary
+                            )
+                        }
+                    }
                 )
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(FastOrderSpacing.sm))
             }
 
             if (state.mode == AuthMode.REGISTER) {
-                OutlinedTextField(
+                FastOrderTextField(
                     value = state.phone,
                     onValueChange = onPhoneChange,
-                    label = { Text("Phone Number (Optional)") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                    modifier = Modifier.fillMaxWidth()
+                    label = "Phone Number (Optional)",
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Phone,
+                        imeAction = ImeAction.Next
+                    )
                 )
-                Spacer(modifier = Modifier.height(10.dp))
-                OutlinedTextField(
+                Spacer(modifier = Modifier.height(FastOrderSpacing.sm))
+                FastOrderTextField(
                     value = state.city,
                     onValueChange = onCityChange,
-                    label = { Text("City (Optional)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    label = "City (Optional)",
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { onSubmit() })
                 )
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(FastOrderSpacing.sm))
             }
 
-            if (state.errorMessage != null) {
-                Text(
-                    text = state.errorMessage,
-                    color = FastOrderColors.Error,
-                    style = MaterialTheme.typography.bodyMedium
-                )
-                Spacer(modifier = Modifier.height(8.dp))
+            state.errorMessage?.let { error ->
+                FastOrderErrorBanner(message = error)
+                Spacer(modifier = Modifier.height(FastOrderSpacing.sm))
             }
 
-            if (state.infoMessage != null) {
+            state.infoMessage?.let { info ->
                 Text(
-                    text = state.infoMessage,
+                    text = info,
                     color = FastOrderColors.Success,
                     style = MaterialTheme.typography.bodyMedium
                 )
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(FastOrderSpacing.sm))
             }
 
-            Button(
+            FastOrderPrimaryButton(
+                text = when (state.mode) {
+                    AuthMode.LOGIN -> "Sign In"
+                    AuthMode.REGISTER -> "Create Account"
+                    AuthMode.FORGOT_PASSWORD -> "Send Reset Link"
+                },
                 onClick = onSubmit,
-                enabled = !state.isLoading,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = FastOrderColors.PrimaryTeal,
-                    contentColor = FastOrderColors.OnPrimary
-                ),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                if (state.isLoading) {
-                    CircularProgressIndicator(
-                        color = FastOrderColors.OnPrimary,
-                        strokeWidth = 2.dp
-                    )
-                } else {
-                    Text(
-                        text = when (state.mode) {
-                            AuthMode.LOGIN -> "Sign In"
-                            AuthMode.REGISTER -> "Create Account"
-                            AuthMode.FORGOT_PASSWORD -> "Send Reset Email"
-                        }
-                    )
-                }
-            }
+                loading = state.isLoading
+            )
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(FastOrderSpacing.xs))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                when (state.mode) {
-                    AuthMode.LOGIN -> {
-                        TextButton(onClick = { onModeChange(AuthMode.REGISTER) }) {
-                            Text("Create Account", color = FastOrderColors.PrimaryTeal)
-                        }
-                        TextButton(onClick = { onModeChange(AuthMode.FORGOT_PASSWORD) }) {
-                            Text("Forgot Password?", color = FastOrderColors.TextSecondary)
-                        }
+                if (state.mode != AuthMode.LOGIN) {
+                    TextButton(onClick = { onModeChange(AuthMode.LOGIN) }) {
+                        Text("Back to Sign In", color = FastOrderColors.PrimaryTeal)
                     }
-                    AuthMode.REGISTER, AuthMode.FORGOT_PASSWORD -> {
-                        TextButton(onClick = { onModeChange(AuthMode.LOGIN) }) {
-                            Text("Back to Sign In", color = FastOrderColors.PrimaryTeal)
-                        }
+                } else {
+                    TextButton(onClick = { onModeChange(AuthMode.REGISTER) }) {
+                        Text("Create Account", color = FastOrderColors.PrimaryTeal)
+                    }
+                }
+
+                if (state.mode == AuthMode.LOGIN) {
+                    TextButton(onClick = { onModeChange(AuthMode.FORGOT_PASSWORD) }) {
+                        Text("Forgot Password?", color = FastOrderColors.TextSecondary)
                     }
                 }
             }

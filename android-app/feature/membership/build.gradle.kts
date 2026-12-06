@@ -44,7 +44,6 @@ dependencies {
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.kotlinx.coroutines.play.services)
     implementation(libs.kotlinx.serialization.json)
-    implementation(libs.razorpay.checkout)
 
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.auth)

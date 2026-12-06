@@ -10,6 +10,7 @@ import { RateLimiter, rateLimitMiddleware } from './security/rateLimiter.mjs';
 import { parseFirebaseServiceAccount, validateProductionEnv } from './config/envValidation.mjs';
 import { getPaymentConfig } from './config/paymentConfig.mjs';
 import { PaymentService } from './payments/paymentService.mjs';
+import { asyncRoute, createListPaymentRequestsHandler } from './payments/paymentRouteHandlers.mjs';
 import {
   assertScreenshotAccess,
   buildSafeScreenshotPath,
@@ -354,7 +355,7 @@ function resolveStorageBucketName() {
 }
 
 // Raw body required for Razorpay webhook HMAC verification
-app.post('/api/webhooks/razorpay', express.raw({ type: 'application/json', limit: '128kb' }), async (req, res) => {
+app.post('/api/webhooks/razorpay', express.raw({ type: 'application/json', limit: '128kb' }), asyncRoute(async (req, res) => {
   if (!getPaymentConfig(process.env).razorpayEnabled) {
     return res.status(503).json({ error: 'RAZORPAY_DISABLED' });
   }
@@ -373,7 +374,7 @@ app.post('/api/webhooks/razorpay', express.raw({ type: 'application/json', limit
     webhookStore
   });
   res.status(result.status).json(result.body);
-});
+}));
 
 // Raw binary upload for private payment proof screenshots (before express.json)
 app.post(
@@ -445,20 +446,21 @@ app.use('/api/owner', rateLimitMiddleware(sensitiveLimiter));
 app.use('/api/support', rateLimitMiddleware(generalLimiter));
 
 // Captain Manual UPI & Payment Configuration endpoints
-app.get('/api/payments/config', requireAuth, async (_req, res) => {
+app.get('/api/payments/config', requireAuth, asyncRoute(async (_req, res) => {
   const cfg = paymentService.getPublicConfig();
-  const supportConfig = await supportService.getPublicConfig().catch(() => null);
+  const supportConfig = await supportService.getSupportConfig().catch(() => null);
   res.json({
     ...cfg,
     storageConfigured: Boolean(resolveStorageBucketName()),
     supportWhatsappNumber: supportConfig?.whatsappNumber || ''
   });
-});
+}));
 
-app.get('/api/payments/requests', requireAuth, async (req, res) => {
-  const requests = await paymentService.listCaptainPaymentRequests(req.user.uid);
-  res.json({ requests });
-});
+app.get(
+  '/api/payments/requests',
+  requireAuth,
+  createListPaymentRequestsHandler({ paymentService })
+);
 
 app.post('/api/payments/requests', requireAuth, async (req, res) => {
   try {
@@ -522,7 +524,7 @@ app.get('/api/payments/requests/:id/screenshot', requireAuth, async (req, res) =
 });
 
 // Future Razorpay endpoints (disabled while activePaymentProvider === MANUAL_UPI)
-app.post('/api/payments/create-order', requireAuth, async (req, res) => {
+app.post('/api/payments/create-order', requireAuth, asyncRoute(async (req, res) => {
   if (!getPaymentConfig(process.env).razorpayEnabled) {
     return res.status(503).json({ error: 'RAZORPAY_DISABLED' });
   }
@@ -561,9 +563,9 @@ app.post('/api/payments/create-order', requireAuth, async (req, res) => {
     currency: plan.currency,
     keyId: RAZORPAY_KEY_ID
   });
-});
+}));
 
-app.post('/api/payments/verify', requireAuth, async (req, res) => {
+app.post('/api/payments/verify', requireAuth, asyncRoute(async (req, res) => {
   if (!getPaymentConfig(process.env).razorpayEnabled) {
     return res.status(503).json({ error: 'RAZORPAY_DISABLED' });
   }
@@ -589,18 +591,18 @@ app.post('/api/payments/verify', requireAuth, async (req, res) => {
     planId
   });
   res.json(result);
-});
+}));
 
 // Private Owner Admin Panel endpoints (never accessible to captains)
-app.get('/api/owner/verify', requireAuth, requireOwner(false), async (_req, res) => {
+app.get('/api/owner/verify', requireAuth, requireOwner(false), asyncRoute(async (_req, res) => {
   const stats = await ownerService.getDashboardStats();
   res.json({ authorized: true, stats });
-});
+}));
 
-app.get('/api/owner/captains', requireAuth, requireOwner(false), async (req, res) => {
+app.get('/api/owner/captains', requireAuth, requireOwner(false), asyncRoute(async (req, res) => {
   const captains = await ownerService.searchCaptains(req.query?.q?.toString() || '');
   res.json({ captains });
-});
+}));
 
 app.post('/api/owner/captains/:uid/status', requireAuth, requireOwner(true), async (req, res) => {
   try {
@@ -651,21 +653,21 @@ app.post('/api/owner/plans', requireAuth, requireOwner(true), async (req, res) =
   }
 });
 
-app.get('/api/owner/payments', requireAuth, requireOwner(false), async (req, res) => {
+app.get('/api/owner/payments', requireAuth, requireOwner(false), asyncRoute(async (req, res) => {
   const payments = await ownerService.searchPayments({
     query: req.query?.q?.toString() || '',
     status: req.query?.status?.toString() || ''
   });
   res.json({ payments });
-});
+}));
 
-app.get('/api/owner/payment-requests', requireAuth, requireOwner(false), async (req, res) => {
+app.get('/api/owner/payment-requests', requireAuth, requireOwner(false), asyncRoute(async (req, res) => {
   const requests = await paymentService.listOwnerPaymentRequests({
     status: req.query?.status?.toString() || '',
     query: req.query?.q?.toString() || ''
   });
   res.json({ requests });
-});
+}));
 
 app.get('/api/owner/payment-requests/:id/screenshot', requireAuth, requireOwner(false), async (req, res) => {
   try {
@@ -720,7 +722,7 @@ app.post('/api/owner/payment-requests/:id/reject', requireAuth, requireOwner(tru
   }
 });
 
-app.get('/api/owner/support', requireAuth, requireOwner(false), async (req, res) => {
+app.get('/api/owner/support', requireAuth, requireOwner(false), asyncRoute(async (req, res) => {
   const tickets = await supportService.listAllTicketsForOwner({
     query: req.query?.q?.toString() || '',
     status: req.query?.status?.toString() || '',
@@ -729,7 +731,7 @@ app.get('/api/owner/support', requireAuth, requireOwner(false), async (req, res)
     offset: req.query?.offset
   });
   res.json({ tickets });
-});
+}));
 
 app.post('/api/owner/support/:ticketId/reply', requireAuth, requireOwner(false), async (req, res) => {
   try {
@@ -756,10 +758,10 @@ app.post('/api/owner/support/config', requireAuth, requireOwner(false), async (r
   res.json({ config: updated });
 });
 
-app.get('/api/owner/faqs', requireAuth, requireOwner(false), async (_req, res) => {
+app.get('/api/owner/faqs', requireAuth, requireOwner(false), asyncRoute(async (_req, res) => {
   const faqs = await supportService.listAllFaqsForOwner();
   res.json({ faqs });
-});
+}));
 
 app.post('/api/owner/faqs', requireAuth, requireOwner(false), async (req, res) => {
   try {
@@ -788,24 +790,24 @@ app.delete('/api/owner/faqs/:faqId', requireAuth, requireOwner(false), async (re
 });
 
 // Captain support endpoints (UID strictly derived from verified Firebase token)
-app.get('/api/support/config', requireAuth, async (_req, res) => {
+app.get('/api/support/config', requireAuth, asyncRoute(async (_req, res) => {
   const config = await supportService.getSupportConfig();
   res.json({ config });
-});
+}));
 
-app.get('/api/support/faqs', requireAuth, async (_req, res) => {
+app.get('/api/support/faqs', requireAuth, asyncRoute(async (_req, res) => {
   const faqs = await supportService.listPublishedFaqs();
   res.json({ faqs });
-});
+}));
 
-app.get('/api/support/tickets', requireAuth, async (req, res) => {
+app.get('/api/support/tickets', requireAuth, asyncRoute(async (req, res) => {
   const tickets = await supportService.listCaptainTickets({
     captainId: req.user.uid,
     limit: req.query?.limit,
     offset: req.query?.offset
   });
   res.json({ tickets });
-});
+}));
 
 app.post('/api/support/tickets', requireAuth, async (req, res) => {
   try {
@@ -890,10 +892,10 @@ app.post('/api/owner/announcements', requireAuth, requireOwner(false), async (re
   }
 });
 
-app.get('/api/owner/audit-logs', requireAuth, requireOwner(false), async (_req, res) => {
+app.get('/api/owner/audit-logs', requireAuth, requireOwner(false), asyncRoute(async (_req, res) => {
   const logs = await ownerService.listAuditLogs(100);
   res.json({ logs });
-});
+}));
 
 const port = process.env.PORT || 8080;
 

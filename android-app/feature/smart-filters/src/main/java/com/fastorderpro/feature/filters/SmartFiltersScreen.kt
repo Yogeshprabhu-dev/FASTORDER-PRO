@@ -48,6 +48,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fastorderpro.core.common.DriverPlatform
 import com.fastorderpro.core.designsystem.component.BadgeTone
 import com.fastorderpro.core.designsystem.component.FastOrderCard
+import com.fastorderpro.core.designsystem.component.FastOrderScreenHeader
 import com.fastorderpro.core.designsystem.component.StatusBadge
 import com.fastorderpro.core.designsystem.theme.FastOrderColors
 import com.fastorderpro.engine.decision.DistanceUnit
@@ -170,16 +171,15 @@ fun SmartFiltersScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Smart Filters", style = MaterialTheme.typography.headlineSmall)
-                TextButton(onClick = onResetPlatform) {
-                    Text("Reset ${state.selectedPlatform.shortName}", color = FastOrderColors.Warning)
+            FastOrderScreenHeader(
+                title = "Smart Filters",
+                subtitle = "Per-platform thresholds & corridor matching",
+                trailingAction = {
+                    TextButton(onClick = onResetPlatform) {
+                        Text("Reset ${state.selectedPlatform.shortName}", color = FastOrderColors.Warning)
+                    }
                 }
-            }
+            )
             Spacer(modifier = Modifier.height(6.dp))
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -718,6 +718,8 @@ private fun StayInAreaCanvas(
             .clip(RoundedCornerShape(12.dp))
             .background(FastOrderColors.Background)
     ) {
+        val primaryTeal = FastOrderColors.PrimaryTeal
+        val successColor = FastOrderColors.Success
         Canvas(modifier = Modifier.fillMaxSize()) {
             val center = Offset(size.width / 2f, size.height / 2f)
             val maxR = (size.minDimension / 2f) * 0.85f
@@ -727,12 +729,12 @@ private fun StayInAreaCanvas(
             if (previewLat != null && previewLon != null) {
                 val r = ((previewRadiusKm / scaleBaseKm) * maxR).toFloat().coerceIn(12f, maxR)
                 drawCircle(
-                    color = FastOrderColors.PrimaryTeal.copy(alpha = 0.14f),
+                    color = primaryTeal.copy(alpha = 0.14f),
                     radius = r,
                     center = center
                 )
                 drawCircle(
-                    color = FastOrderColors.PrimaryTeal,
+                    color = primaryTeal,
                     radius = r,
                     center = center,
                     style = Stroke(width = 2f)
@@ -746,7 +748,7 @@ private fun StayInAreaCanvas(
                     y = center.y
                 )
                 drawCircle(
-                    color = FastOrderColors.Success.copy(alpha = 0.20f),
+                    color = successColor.copy(alpha = 0.20f),
                     radius = r,
                     center = offset
                 )

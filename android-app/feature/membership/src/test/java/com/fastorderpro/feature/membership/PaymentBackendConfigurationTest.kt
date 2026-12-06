@@ -55,7 +55,7 @@ class PaymentBackendConfigurationTest {
         }
         assertFalse(client.isBackendConfigured())
 
-        val result = client.createOrder(MembershipPlan.DAILY.id, "token-123")
+        val result = client.createPaymentRequest(MembershipPlan.DAILY.id, "token-123")
         assertTrue(result.isFailure)
         assertTrue(result.exceptionOrNull() is BackendNotConfiguredException)
         assertEquals(
@@ -74,6 +74,14 @@ class PaymentBackendConfigurationTest {
     }
 
     @Test
+    fun `production render https url passes validation`() {
+        val normalized = BackendUrlValidator.normalizeAndValidateHttpsUrl(
+            "https://fastorder-pro-backend.onrender.com/"
+        )
+        assertEquals("https://fastorder-pro-backend.onrender.com", normalized)
+    }
+
+    @Test
     fun `invalid and placeholder backend urls are rejected without network calls`() = runTest {
         val invalidUrls = listOf(
             "   ",
@@ -89,37 +97,30 @@ class PaymentBackendConfigurationTest {
                 error("Network should not be called for invalid URL: $invalidUrl")
             }
             assertFalse("Expected unconfigured for $invalidUrl", client.isBackendConfigured())
-            val res = client.createOrder(MembershipPlan.WEEKLY.id, "token-123")
+            val res = client.createPaymentRequest(MembershipPlan.WEEKLY.id, "token-123")
             assertTrue(res.isFailure)
             assertTrue(res.exceptionOrNull() is BackendNotConfiguredException)
         }
     }
 
     @Test
-    fun `backend unavailable surfaces clean message and disables purchase without simulating success`() = runTest {
+    fun `backend unavailable surfaces clean message and keeps membership inactive`() = runTest {
         val client = HttpPaymentBackendClient(baseUrl = "https://api.fastorderpro.in") { _ ->
             throw UnknownHostException("api.fastorderpro.in")
         }
         assertTrue(client.isBackendConfigured())
 
-        val orderResult = client.createOrder(MembershipPlan.DAILY.id, "token-123")
-        assertTrue(orderResult.isFailure)
-        assertTrue(orderResult.exceptionOrNull() is BackendUnavailableException)
+        val requestResult = client.createPaymentRequest(MembershipPlan.DAILY.id, "token-123")
+        assertTrue(requestResult.isFailure)
+        assertTrue(requestResult.exceptionOrNull() is BackendUnavailableException)
         assertEquals(
             BackendUrlValidator.PAYMENT_SERVICE_UNAVAILABLE_MESSAGE,
-            orderResult.exceptionOrNull()?.message
+            requestResult.exceptionOrNull()?.message
         )
-
-        val checkoutBus = RazorpayCheckoutBus()
-        val launched = mutableListOf<RazorpayLaunchRequest>()
-        val collectJob = backgroundScope.launch {
-            checkoutBus.launchRequests.collect { launched.add(it) }
-        }
 
         val vm = createViewModel(
             isBackendConfigured = true,
-            createOrderResult = orderResult,
-            checkoutBus = checkoutBus
+            createRequestResult = requestResult
         )
         val uiJob = backgroundScope.launch { vm.uiState.collect {} }
         vm.startManualPurchase(MembershipPlan.DAILY)
@@ -133,84 +134,183 @@ class PaymentBackendConfigurationTest {
             state.backendUnavailableMessage
         )
         assertEquals(MembershipStatus.NONE, state.effectiveStatus)
-        assertTrue(launched.isEmpty())
+        assertNull(state.activeRequest)
         uiJob.cancel()
-        collectJob.cancel()
     }
 
     @Test
-    fun `successful backend connectivity creates order launches checkout and verifies server-side`() = runTest {
+    fun `manual upi payment request creation and UTR submission transitions to pending verification without activating membership`() = runTest {
         val recordedPaths = mutableListOf<String>()
+        val createdJson = """{"paymentRequest":{"paymentRequestId":"pr_abc123","captainUid":"cap-1","captainId":"cap-1","planId":"monthly","planName":"Monthly","amountInr":299,"amountPaise":29900,"paymentProvider":"MANUAL_UPI","status":"AWAITING_PAYMENT","createdAtMillis":1700000000000}}"""
+        val submittedJson = """{"paymentRequest":{"paymentRequestId":"pr_abc123","captainUid":"cap-1","captainId":"cap-1","planId":"monthly","planName":"Monthly","amountInr":299,"amountPaise":29900,"paymentProvider":"MANUAL_UPI","utrReference":"412345678901","status":"SUBMITTED","createdAtMillis":1700000000000,"submittedAtMillis":1700000005000}}"""
+        val configJson = """{"activePaymentProvider":"MANUAL_UPI","razorpayEnabled":false,"upiId":"fastorder@icici","upiConfigured":true,"upiPayeeName":"FASTORDER PRO","paymentInstructions":"Pay exact amount","storageConfigured":false,"supportWhatsappNumber":"919999999999","plans":[{"id":"daily"},{"id":"weekly"},{"id":"monthly"}]}"""
+        val listJson = """{"requests":[]}"""
+
         val client = HttpPaymentBackendClient(baseUrl = "https://api.fastorderpro.in") { url ->
             recordedPaths.add(url.path)
             when (url.path) {
-                "/api/payments/create-order" -> FakeHttpURLConnection(
-                    url = url,
-                    statusCode = 200,
-                    responseBody = """{"orderId":"order_real_123","amountPaise":1900,"currency":"INR","keyId":"rzp_test_key"}"""
-                )
-                "/api/payments/verify" -> FakeHttpURLConnection(
-                    url = url,
-                    statusCode = 200,
-                    responseBody = """{"status":"verified"}"""
-                )
-                else -> FakeHttpURLConnection(url = url, statusCode = 404, responseBody = """{"error":"not found"}""")
+                "/api/payments/config" -> FakeHttpURLConnection(url, 200, configJson)
+                "/api/payments/requests" -> if (recordedPaths.count { it == "/api/payments/requests" } == 1) {
+                    FakeHttpURLConnection(url, 200, listJson)
+                } else {
+                    FakeHttpURLConnection(url, 201, createdJson)
+                }
+                "/api/payments/requests/pr_abc123/submit" -> FakeHttpURLConnection(url, 200, submittedJson)
+                else -> FakeHttpURLConnection(url, 404, """{"error":"not found"}""")
             }
         }
-        assertTrue(client.isBackendConfigured())
 
-        val orderResult = client.createOrder(MembershipPlan.DAILY.id, "token-123")
-        assertTrue(orderResult.isSuccess)
-        val created = orderResult.getOrThrow()
-        assertEquals("order_real_123", created.orderId)
-        assertEquals(1900, created.amountPaise)
-        assertEquals("INR", created.currency)
-        assertEquals("rzp_test_key", created.keyId)
+        val configRes = client.getPaymentConfig("token-123")
+        assertTrue(configRes.isSuccess)
+        assertEquals("MANUAL_UPI", configRes.getOrThrow().activePaymentProvider)
+        assertFalse(configRes.getOrThrow().razorpayEnabled)
+        assertEquals("fastorder@icici", configRes.getOrThrow().upiId)
 
-        val verifyResult = client.verifyPayment(
-            orderId = created.orderId,
-            paymentId = "pay_real_456",
-            signature = "sig_real_789",
-            planId = MembershipPlan.DAILY.id,
-            idToken = "token-123"
-        )
-        assertTrue(verifyResult.isSuccess)
-        assertEquals(listOf("/api/payments/create-order", "/api/payments/verify"), recordedPaths)
+        assertTrue(client.listPaymentRequests("token-123").isSuccess)
 
-        val checkoutBus = RazorpayCheckoutBus()
-        val launched = mutableListOf<RazorpayLaunchRequest>()
-        val collectJob = backgroundScope.launch {
-            checkoutBus.launchRequests.collect { launched.add(it) }
-        }
+        val createdRes = client.createPaymentRequest(MembershipPlan.MONTHLY.id, "token-123")
+        assertTrue(createdRes.isSuccess)
+        assertEquals(PaymentRequestStatus.AWAITING_PAYMENT, createdRes.getOrThrow().status)
+        assertEquals(299, createdRes.getOrThrow().amountInr)
+
+        val submittedRes = client.submitPaymentDetails("pr_abc123", "412345678901", null, "token-123")
+        assertTrue(submittedRes.isSuccess)
+        assertEquals(PaymentRequestStatus.SUBMITTED, submittedRes.getOrThrow().status)
+        assertTrue(submittedRes.getOrThrow().status.isPendingVerification())
 
         val vm = createViewModel(
             isBackendConfigured = true,
-            createOrderResult = orderResult,
-            verifyPaymentResult = verifyResult,
-            checkoutBus = checkoutBus
+            configResult = configRes,
+            createRequestResult = createdRes,
+            submitResult = submittedRes
         )
         val uiJob = backgroundScope.launch { vm.uiState.collect {} }
-        vm.startManualPurchase(MembershipPlan.DAILY)
+        vm.startManualPurchase(MembershipPlan.MONTHLY)
+        advanceUntilIdle()
+        assertEquals(PaymentRequestStatus.AWAITING_PAYMENT, vm.uiState.value.activeRequest?.status)
+
+        vm.onUtrChanged("412345678901")
+        vm.submitUpiPayment()
         advanceUntilIdle()
 
-        assertEquals(1, launched.size)
-        assertEquals("order_real_123", launched.first().orderId)
+        val state = vm.uiState.value
+        assertEquals(PaymentRequestStatus.SUBMITTED, state.activeRequest?.status)
+        assertEquals(MembershipStatus.NONE, state.effectiveStatus)
+        assertTrue(state.statusMessage?.contains("PAYMENT_PENDING_VERIFICATION") == true)
+        uiJob.cancel()
+    }
 
-        checkoutBus.onPaymentSuccess("order_real_123", "pay_real_456", "sig_real_789")
+    @Test
+    fun `whatsapp payment verification message contains all required fields`() {
+        val msg = WhatsAppPaymentMessageFormatter.formatVerificationMessage(
+            captainId = "cap-1",
+            paymentRequestId = "pr_abc123",
+            planName = "Monthly",
+            amountInr = 299,
+            utrReference = "412345678901",
+            submittedAtMillis = 1_700_000_000_000L
+        )
+        assertTrue(msg.contains("FASTORDER PRO PAYMENT VERIFICATION"))
+        assertTrue(msg.contains("Captain ID: cap-1"))
+        assertTrue(msg.contains("Payment Request ID: pr_abc123"))
+        assertTrue(msg.contains("Selected Plan: Monthly"))
+        assertTrue(msg.contains("Amount: ₹299"))
+        assertTrue(msg.contains("UPI Transaction Reference: 412345678901"))
+        assertTrue(msg.contains("Submission Date:"))
+    }
+
+    @Test
+    fun `configuration succeeds and history succeeds keeps buttons enabled and loads requests`() = runTest {
+        val sampleReq = PaymentRequestItem(
+            paymentRequestId = "pr_hist_1",
+            captainId = "cap-1",
+            planId = "daily",
+            planName = "Daily",
+            amountInr = 19,
+            amountPaise = 1900,
+            paymentProvider = "MANUAL_UPI",
+            utrReference = "123456789012",
+            screenshotStoragePath = null,
+            status = PaymentRequestStatus.SUBMITTED,
+            createdAtMillis = 1_700_000_000_000L
+        )
+        val vm = createViewModel(
+            isBackendConfigured = true,
+            configResult = Result.success(UpiPaymentConfig(upiId = "fastorder@icici", upiConfigured = true)),
+            listRequestsResult = Result.success(listOf(sampleReq))
+        )
+        val uiJob = backgroundScope.launch { vm.uiState.collect {} }
         advanceUntilIdle()
 
         val state = vm.uiState.value
         assertTrue(state.isBackendAvailable)
-        assertEquals("Membership verified and activated (Daily).", state.statusMessage)
+        assertNull(state.backendUnavailableMessage)
+        assertNull(state.requestsErrorMessage)
+        assertEquals(1, state.paymentRequests.size)
         uiJob.cancel()
-        collectJob.cancel()
+    }
+
+    @Test
+    fun `configuration succeeds and history fails keeps plan buttons enabled and shows history error`() = runTest {
+        val vm = createViewModel(
+            isBackendConfigured = true,
+            configResult = Result.success(UpiPaymentConfig(upiId = "fastorder@icici", upiConfigured = true)),
+            listRequestsResult = Result.failure(IllegalStateException("PAYMENT_REQUESTS_FETCH_FAILED"))
+        )
+        val uiJob = backgroundScope.launch { vm.uiState.collect {} }
+        advanceUntilIdle()
+
+        val state = vm.uiState.value
+        assertTrue(state.isBackendAvailable)
+        assertNull(state.backendUnavailableMessage)
+        assertEquals("PAYMENT_REQUESTS_FETCH_FAILED", state.requestsErrorMessage)
+        uiJob.cancel()
+    }
+
+    @Test
+    fun `configuration fails disables plan purchase buttons`() = runTest {
+        val vm = createViewModel(
+            isBackendConfigured = true,
+            configResult = Result.failure(BackendUnavailableException()),
+            listRequestsResult = Result.success(emptyList())
+        )
+        val uiJob = backgroundScope.launch { vm.uiState.collect {} }
+        advanceUntilIdle()
+
+        val state = vm.uiState.value
+        assertFalse(state.isBackendAvailable)
+        assertEquals(
+            BackendUrlValidator.PAYMENT_SERVICE_UNAVAILABLE_MESSAGE,
+            state.backendUnavailableMessage
+        )
+        uiJob.cancel()
+    }
+
+    @Test
+    fun `upi not configured disables plan purchase buttons`() = runTest {
+        val vm = createViewModel(
+            isBackendConfigured = true,
+            configResult = Result.success(UpiPaymentConfig(upiId = "", upiConfigured = false)),
+            listRequestsResult = Result.success(emptyList())
+        )
+        val uiJob = backgroundScope.launch { vm.uiState.collect {} }
+        advanceUntilIdle()
+
+        val state = vm.uiState.value
+        assertFalse(state.isBackendAvailable)
+        assertEquals(
+            "Manual UPI is not configured on the payment service yet. Please try again later.",
+            state.backendUnavailableMessage
+        )
+        uiJob.cancel()
     }
 
     private fun createViewModel(
         isBackendConfigured: Boolean,
-        createOrderResult: Result<CreatedOrderResponse> = Result.failure(BackendNotConfiguredException()),
-        verifyPaymentResult: Result<Unit> = Result.success(Unit),
-        checkoutBus: RazorpayCheckoutBus = RazorpayCheckoutBus()
+        configResult: Result<UpiPaymentConfig> = Result.success(UpiPaymentConfig(upiId = "fastorder@icici", upiConfigured = true)),
+        listRequestsResult: Result<List<PaymentRequestItem>> = Result.success(emptyList()),
+        createRequestResult: Result<PaymentRequestItem> = Result.failure(BackendNotConfiguredException()),
+        submitResult: Result<PaymentRequestItem> = Result.failure(BackendNotConfiguredException())
     ): MembershipViewModel {
         val sessionProvider = object : MembershipSessionProvider {
             override fun currentSession(): MembershipSession = MembershipSession("cap-1", "cap@example.com")
@@ -243,19 +343,24 @@ class PaymentBackendConfigurationTest {
         val membershipRepo = object : MembershipRepository {
             override fun isBackendConfigured(): Boolean = isBackendConfigured
             override fun observePaymentHistory(): Flow<List<PaymentHistoryItem>> = MutableStateFlow(emptyList())
-            override suspend fun createOrder(plan: MembershipPlan): Result<CreatedOrderResponse> = createOrderResult
-            override suspend fun verifyPayment(
-                orderId: String,
-                paymentId: String,
-                signature: String,
-                plan: MembershipPlan
-            ): Result<Unit> = verifyPaymentResult
+            override suspend fun getPaymentConfig(): Result<UpiPaymentConfig> = configResult
+            override suspend fun listPaymentRequests(): Result<List<PaymentRequestItem>> = listRequestsResult
+            override suspend fun createPaymentRequest(plan: MembershipPlan): Result<PaymentRequestItem> = createRequestResult
+            override suspend fun uploadScreenshot(
+                paymentRequestId: String,
+                mimeType: String,
+                bytes: ByteArray
+            ): Result<PaymentRequestItem> = Result.failure(IllegalStateException("Not configured"))
+            override suspend fun submitPaymentDetails(
+                paymentRequestId: String,
+                utrReference: String,
+                screenshotStoragePath: String?
+            ): Result<PaymentRequestItem> = submitResult
         }
         return MembershipViewModel(
             sessionProvider = sessionProvider,
             profileRepository = profileRepo,
-            membershipRepository = membershipRepo,
-            checkoutBus = checkoutBus
+            membershipRepository = membershipRepo
         )
     }
 

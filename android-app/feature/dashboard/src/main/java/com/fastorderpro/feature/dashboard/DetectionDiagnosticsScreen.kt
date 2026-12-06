@@ -27,6 +27,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fastorderpro.core.common.DriverPlatform
 import com.fastorderpro.core.designsystem.component.BadgeTone
 import com.fastorderpro.core.designsystem.component.FastOrderCard
+import com.fastorderpro.core.designsystem.component.FastOrderScreenHeader
 import com.fastorderpro.core.designsystem.component.StatusBadge
 import com.fastorderpro.core.designsystem.theme.FastOrderColors
 import com.fastorderpro.engine.detection.DetectionDiagnosticsState
@@ -64,21 +65,16 @@ fun DetectionDiagnosticsScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Detection Diagnostics", style = MaterialTheme.typography.headlineSmall)
-                Row {
+            FastOrderScreenHeader(
+                title = "Detection Diagnostics",
+                subtitle = "Live parser & verification pipeline",
+                onBack = onBack,
+                trailingAction = {
                     TextButton(onClick = onClear) {
                         Text("Clear", color = FastOrderColors.Warning)
                     }
-                    TextButton(onClick = onBack) {
-                        Text("Back", color = FastOrderColors.TextSecondary)
-                    }
                 }
-            }
+            )
         }
 
         item {
